@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.14
+
+- Keep public YouTube chat sessions separate from account cookies, and prefer original viewer text in the official API fallback.
+- Bring the OBS dock to the front when reopening a tabbed panel, and recover floating docks that are outside all screens.
+
 ## 2.5.10
 
 - Preload available channel and global emotes in the background with bounded concurrency.

@@ -7,11 +7,11 @@ namespace yc {
 class Network : public QObject {
     Q_OBJECT
   public:
-    enum class Lane { Shared, ChatSend };
+    enum class Lane { Shared, ChatSend, YouTubeRead };
     static constexpr qint64 DefaultMaxBytes = 8 * 1024 * 1024;
     static constexpr int DefaultTimeoutMs = 20000;
     explicit Network(QObject *parent = nullptr);
-    QNetworkAccessManager manager, chatManager;
+    QNetworkAccessManager manager, chatManager, youtubeReadManager;
     std::function<void(QUrl, QByteArray, QByteArray, QMap<QByteArray, QByteArray>, BytesCallback)> transport;
     void bytes(QUrl url, BytesCallback done, QByteArray method = "GET", QByteArray body = {},
                QMap<QByteArray, QByteArray> headers = {}, qint64 maxBytes = DefaultMaxBytes,

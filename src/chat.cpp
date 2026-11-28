@@ -1279,7 +1279,7 @@ void Source::youtubeConnect() {
         "GET", {},
         {{"User-Agent",
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36"}},
-        16 * 1024 * 1024);
+        16 * 1024 * 1024, Network::DefaultTimeoutMs, Network::Lane::YouTubeRead);
 }
 
 void Source::youtubePopout(QJsonObject chat, QJsonObject config) {
@@ -1317,7 +1317,7 @@ void Source::youtubePopout(QJsonObject chat, QJsonObject config) {
         "GET", {},
         {{"User-Agent",
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36"}},
-        16 * 1024 * 1024);
+        16 * 1024 * 1024, Network::DefaultTimeoutMs, Network::Lane::YouTubeRead);
 }
 
 void Source::youtubeContinue(QJsonObject chat, QJsonObject config) {
@@ -1488,7 +1488,8 @@ void Source::youtubePoll() {
                 self->poll.start(self->youtubeWebDelay());
             }
         },
-        "POST", {{"context", context}, {"continuation", continuation}}, headers);
+        "POST", {{"context", context}, {"continuation", continuation}}, headers,
+        Network::DefaultMaxBytes, Network::DefaultTimeoutMs, Network::Lane::YouTubeRead);
 }
 
 void Source::youtubeError(const QString &error, int delay) {
@@ -1658,6 +1659,8 @@ void Source::youtubeApiPoll() {
             m.uid = str(author["channelId"]);
             m.name = str(author["displayName"]);
             m.text = str(snippet["displayMessage"]);
+            const auto originalText = at(snippet, {"textMessageDetails", "messageText"});
+            if (type == "textMessageEvent" && originalText.isString()) m.text = originalText.toString();
             m.avatar = str(author["profileImageUrl"]);
             m.stamp = QDateTime::fromString(str(snippet["publishedAt"]), Qt::ISODateWithMs);
             if (!m.stamp.isValid()) m.stamp = QDateTime::fromString(str(snippet["publishedAt"]), Qt::ISODate);
@@ -1683,15 +1686,31 @@ void Source::youtubeApiPoll() {
                 } else if (type == "superChatEvent" || type == "superStickerEvent" || type == "giftEvent") {
                     m.activity = {{"type", "support"}};
                     const QString amount = str(at(snippet, {type == "superChatEvent" ? "superChatDetails" : "superStickerDetails", "amountDisplayString"}));
-                    if (!amount.isEmpty() && !m.text.contains(amount)) m.text = amount + (m.text.isEmpty() ? QString() : " · " + m.text);
+                    const auto comment = at(snippet, {"superChatDetails", "userComment"});
+                    if (type == "superChatEvent" && comment.isString() && !comment.toString().isEmpty()) {
+                        m.alertText = amount.isEmpty() ? QString("Super Chat") : amount;
+                        const QString prefix = m.alertText + ' ';
+                        m.text = prefix + comment.toString();
+                        m.alertBodyStart = prefix.size();
+                    } else if (!amount.isEmpty() && !m.text.contains(amount)) {
+                        m.text = amount + (m.text.isEmpty() ? QString() : " · " + m.text);
+                    }
                 } else m.activity = {{"type", "subscription"}};
+                if (type == "memberMilestoneChatEvent") {
+                    const auto comment = at(snippet, {"memberMilestoneChatDetails", "userComment"});
+                    if (comment.isString() && !comment.toString().isEmpty()) {
+                        m.alertText = "Membership milestone";
+                        m.text = comment.toString();
+                        m.alertBodyStart = 0;
+                    }
+                }
                 if (m.name.isEmpty()) m.name = "YouTube";
                 if (type == "giftEvent" && m.text.isEmpty()) {
                     auto gift = str(at(snippet, {"giftDetails", "giftName"}));
                     if (gift.isEmpty()) gift = str(at(snippet, {"giftDetails", "altText"}));
                     if (!gift.isEmpty()) m.text = self->hub->cfg->T("Sent a gift: {gift}", {{"gift", gift}});
                 }
-                if (!m.text.isEmpty()) { m.alertText = m.text; m.alertBodyStart = m.text.size(); }
+                if (!m.text.isEmpty() && m.alertText.isEmpty()) { m.alertText = m.text; m.alertBodyStart = m.text.size(); }
             }
             for (const auto &role : QList<QPair<QString, QString>>{{"isChatOwner", "owner"},
                        {"isChatModerator", "moderator"}, {"isChatSponsor", "subscriber"}}) {

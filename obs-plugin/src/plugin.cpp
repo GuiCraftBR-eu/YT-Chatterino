@@ -13,6 +13,7 @@
 #include <QtGlobal>
 #include <windows.h>
 #include <cstring>
+#include "dock-visibility.hpp"
 
 extern "C" __declspec(dllexport) bool obs_module_load();
 
@@ -143,6 +144,7 @@ extern "C" __declspec(dllexport) bool obs_module_load() {
     if (!addDock) return false;
     auto *widget = new ChatDock();
     if (!addDock(DockId, "YT-Chatterino", widget)) { delete widget; return false; }
+    focusReopenedDock(widget);
     dock = widget;
     qInfo("[YT-Chatterino OBS] Dock registered.");
     return true;

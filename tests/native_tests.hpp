@@ -11,6 +11,9 @@ class NativeTests : public QObject {
     QStringList unexpectedRequests;
     void authenticate();
   private slots:
+    void youtubeLiveOriginalProbe();
+    void youtubeOriginalApiMessages();
+    void youtubeChatCookiesAreIsolated();
     void diskCacheTracksChatVisibility();
     void diskCacheEvictsUnusedEmotes();
     void diskImageCacheSurvivesRestart();

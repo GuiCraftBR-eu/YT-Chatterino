@@ -1,5 +1,7 @@
 #include <QApplication>
+#include <QAction>
 #include <QDockWidget>
+#include <QLabel>
 #include <QMainWindow>
 #include <QPointer>
 #include <QTemporaryDir>
@@ -38,9 +40,18 @@ int main(int argc, char **argv) {
     window.show(); app.processEvents();
     window.resize(700, 500); app.processEvents();
     if (dock->widget()->width() <= 0 || dock->widget()->height() <= 0) return 7;
+    auto *other = new QDockWidget("Another dock", &window);
+    other->setWidget(new QLabel("Another dock", other));
+    window.addDockWidget(Qt::RightDockWidgetArea, other);
+    window.tabifyDockWidget(dock, other);
+    other->show(); other->raise(); app.processEvents();
+    dock->toggleViewAction()->trigger();
+    dock->toggleViewAction()->trigger();
+    app.processEvents(); app.processEvents();
+    if (!dock->isVisible() || dock->visibleRegion().isEmpty()) return 9;
     unload(); app.processEvents();
     if (dock) return 8;
     // Qt can still have queued work from the module; process exit unloads it safely.
-    std::cout << "PASS native Linux OBS dock registration, resize and unload\n";
+    std::cout << "PASS native Linux OBS dock registration, resize, tabbed reopen and unload\n";
     return 0;
 }

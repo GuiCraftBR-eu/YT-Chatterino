@@ -184,8 +184,8 @@ void VodReplay::loadMetadata() {
                 emit self->status("Connected to YouTube VOD replay.");
                 if (!self->announced) { self->announced = true; emit self->available(); }
                 self->fetch();
-            }, "GET", {}, headers);
-          }, "GET", {}, headers);
+            }, "GET", {}, headers, Network::DefaultMaxBytes, Network::DefaultTimeoutMs, Network::Lane::YouTubeRead);
+          }, "GET", {}, headers, Network::DefaultMaxBytes, Network::DefaultTimeoutMs, Network::Lane::YouTubeRead);
     } else if (platform == "kick") {
         const QUrl url("https://kick.com/api/v2/channels/" + channel);
         hub->net->json(url, [self, request, headers](QJsonObject data, QString error) {
@@ -312,7 +312,8 @@ void VodReplay::fetch() {
             }
             self->nextOffset = last >= self->nextOffset ? last + 1 : self->nextOffset + 5000;
             finished(items, {});
-        }, "POST", body, {{"User-Agent", browserAgent}, {"Origin", "https://www.youtube.com"}});
+        }, "POST", body, {{"User-Agent", browserAgent}, {"Origin", "https://www.youtube.com"}},
+           Network::DefaultMaxBytes, Network::DefaultTimeoutMs, Network::Lane::YouTubeRead);
     } else if (platform == "kick") {
         const qint64 absolute = kickStart.toMSecsSinceEpoch() + nextOffset;
         const qint64 aligned = absolute - absolute % 5000;
