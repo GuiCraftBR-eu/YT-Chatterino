@@ -9,6 +9,7 @@ extern "C" __declspec(dllexport) bool obs_frontend_add_dock_by_id(const char *id
     dock->setObjectName(QString::fromUtf8(id));
     dock->setWidget(static_cast<QWidget *>(widget));
     window->addDockWidget(Qt::RightDockWidgetArea, dock);
-    dock->show();
+    if (qEnvironmentVariableIntValue("YTCHATTERINO_OBS_FIXTURE_START_HIDDEN") == 1) dock->hide();
+    else dock->show();
     return true;
 }

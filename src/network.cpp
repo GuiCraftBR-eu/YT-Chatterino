@@ -1,7 +1,7 @@
 #include "network.hpp"
 
 namespace yc {
-Network::Network(QObject *p) : QObject(p), manager(this), chatManager(this) {
+Network::Network(QObject *p) : QObject(p), manager(this), chatManager(this), youtubeReadManager(this) {
     static bool backendSelected = false;
     if (!backendSelected && QSslSocket::availableBackends().contains("schannel")) {
         QSslSocket::setActiveBackend("schannel");
@@ -9,6 +9,7 @@ Network::Network(QObject *p) : QObject(p), manager(this), chatManager(this) {
     backendSelected = true;
     manager.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
     chatManager.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
+    youtubeReadManager.setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
 }
 
 QUrl Network::query(QString base, const QMap<QString, QString> &params) {
@@ -42,7 +43,9 @@ void Network::bytes(QUrl url, BytesCallback done, QByteArray method, QByteArray 
         request.setRawHeader(i.key(), i.value());
     }
     // Chat submissions must not wait behind stalled background requests to the same host.
-    auto &selectedManager = lane == Lane::ChatSend ? chatManager : manager;
+    // Public YouTube chat must not inherit sign-in or language-preference cookies
+    // from account and background traffic. Keep its anonymous session separate.
+    auto &selectedManager = lane == Lane::ChatSend ? chatManager : lane == Lane::YouTubeRead ? youtubeReadManager : manager;
     auto *reply = selectedManager.sendCustomRequest(request, method, body);
     reply->setReadBufferSize(maxBytes + 1);
     auto data = QSharedPointer<QByteArray>::create();
