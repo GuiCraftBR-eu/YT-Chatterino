@@ -11,6 +11,15 @@ class NativeTests : public QObject {
     QStringList unexpectedRequests;
     void authenticate();
   private slots:
+    void youtubeCurrentPollFormatAndVoting();
+    void engagementPanelsHideOnHover();
+    void youtubeLivePollProbe();
+    void kickStaffAndVerifiedBadgesRender();
+    void similarRefreshScansAllOpenChannels();
+    void similarRefreshReplacesOnlyVerifiedOfflineYoutube();
+    void similarRefreshWaitsForYoutubeMetadataAndSelection();
+    void similarRefreshFindsOwnYoutubeStream();
+    void youtubeRealVideoReplacementProbe();
     void youtubeLiveOriginalProbe();
     void youtubeOriginalApiMessages();
     void youtubeChatCookiesAreIsolated();

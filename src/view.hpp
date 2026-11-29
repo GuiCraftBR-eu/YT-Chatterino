@@ -194,6 +194,7 @@ class Pane : public QWidget {
     std::function<void(Source *, const QString &, const QString &, const QString &, JsonCallback)> voteBrowserPoll;
     std::function<void(Source *, const QString &, const QString &, const QString &, int, JsonCallback)> predictInBrowser;
     QHash<QString, QString> pollSelection, pollQuestions, pollFeedback;
+    QHash<QString, QJsonObject> hiddenPolls, hiddenPredictions;
     QSet<QString> pollRequests;
     QHash<QString, QString> predictionSelection, predictionQuestions, predictionFeedback;
     QHash<QString, int> predictionPoints;

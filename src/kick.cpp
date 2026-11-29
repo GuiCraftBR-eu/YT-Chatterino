@@ -36,9 +36,12 @@ Message parseKick(const QJsonObject &o, bool historical) {
     message.text += content.mid(previous);
     auto badgeRole = [](QString role) {
         role = role.toLower();
+        role.replace('-', '_'); role.replace(' ', '_');
         if (role == "broadcaster" || role == "channel_owner") return QString("owner");
         if (role == "moderator" || role == "mod") return QString("moderator");
         if (role == "subscriber" || role == "subscription" || role == "sub") return QString("subscriber");
+        if (role == "kick_staff" || role == "staff") return QString("staff");
+        if (role == "verified_channel" || role == "verified") return QString("verified");
         return role;
     };
     QSet<QString> existingRoles;

@@ -30,7 +30,7 @@ const kick=`<!doctype html><div><div><div><span data-testid="poll-title">Pick on
 <script>${lexical}</script><script>document.querySelectorAll('[role=radio]').forEach(button=>button.onclick=()=>{button.dataset.state='checked';fetch('/api/test-poll',{method:'POST'});});
 document.querySelector('#send-message-button').onclick=()=>{window.command=window.kickEditorText?window.kickEditorText():document.querySelector('[data-testid=chat-input]').innerText;fetch('/api/test-role',{method:'POST'});};</script>`;
 const video='Abcdefgh123';
-const youtubeWatch=`<!doctype html><iframe src="https://www.youtube.com/live_chat?v=${video}"></iframe>`;
+const youtubeWatch=`<!doctype html><iframe src="https://www.youtube.com/live_chat?continuation=fixture"></iframe>`;
 const youtubeChat=`<!doctype html><style>yt-live-chat-poll-renderer,yt-live-chat-poll-header-renderer,yt-live-chat-poll-choice,tp-yt-paper-item {display:block}</style>
 <yt-live-chat-poll-renderer><yt-live-chat-poll-header-renderer><span id="poll-question">Pick a game?</span></yt-live-chat-poll-header-renderer>
 <yt-live-chat-poll-choice><a id="endpoint"><tp-yt-paper-item id="content"><span id="label-text">Yes</span></tp-yt-paper-item></a></yt-live-chat-poll-choice>

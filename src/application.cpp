@@ -217,6 +217,10 @@ MainWindow::MainWindow(QString profile, bool testing, bool obsDock, bool embedde
     sessionTimer.setInterval(650);
     sessionTimer.setSingleShot(true);
     connect(&sessionTimer, &QTimer::timeout, this, &MainWindow::saveSession);
+    similarRefreshTimer.setSingleShot(true);
+    similarRefreshTimer.setInterval(1500);
+    connect(&similarRefreshTimer, &QTimer::timeout, this, [this] { refreshAllSimilarLive(); });
+    connect(&hub, &Hub::liveStarted, this, [this](const QString &, const QString &) { scheduleSimilarRefresh(); });
     connect(&hub, &Hub::sourceChanged, this, [this](Source *) {
         refreshTabs();
         refreshQuota();
@@ -371,6 +375,7 @@ MainWindow::MainWindow(QString profile, bool testing, bool obsDock, bool embedde
     refreshLanguage();
     if (!testMode) {
         accounts.load();
+        if (!obsDockMode) scheduleSimilarRefresh();
         if (!obsDockMode) updater.start();
 #ifdef Q_OS_WIN
         else if (!embedded && qEnvironmentVariableIntValue("YTCHATTERINO_OBS_AUTO_UPDATE") == 1 &&
@@ -430,6 +435,7 @@ Workspace *MainWindow::addWorkspace(QList<Source *> sources, QString title) {
 }
 
 void MainWindow::attachPane(Pane *p) {
+    connect(p, &QObject::destroyed, this, [this, p] { similarDialogs.remove(p); });
     p->openBrowserPanel = [this](Source *source, const QString &kind) {
         return vodBridge && vodBridge->openTwitchPanel(source, kind);
     };
@@ -1085,22 +1091,179 @@ void MainWindow::reconnectChannel(Source *source, Pane *pane, bool allowTest) {
     suggestSimilarLive(source, pane, allowTest);
 }
 
-void MainWindow::suggestSimilarLive(Source *source, Pane *pane, bool allowTest) {
-    if ((testMode && !allowTest) || !source || !pane || source->isVod) return;
-    if (source->platform == "youtube" && str(source->header["channel"]).isEmpty()) {
+void MainWindow::scheduleSimilarRefresh() {
+    if (testMode || obsDockMode) return;
+    if (similarRefreshBusy) { similarRefreshAgain = true; return; }
+    similarRefreshTimer.start();
+}
+
+void MainWindow::refreshAllSimilarLive(bool allowTest) {
+    if ((testMode && !allowTest) || (obsDockMode && !allowTest)) return;
+    if (similarRefreshBusy) { similarRefreshAgain = true; return; }
+    similarRefreshBusy = true;
+    similarJobs.clear();
+    similarRefreshCache.clear();
+    for (int i = 0; i < tabs->count(); ++i) {
+        auto *workspace = qobject_cast<Workspace *>(tabs->widget(i));
+        if (!workspace) continue;
+        for (auto *pane : workspace->panes()) {
+            QSet<Source *> seen;
+            for (auto source : pane->sources) {
+                if (!source || source->isVod || seen.contains(source)) continue;
+                seen.insert(source); similarJobs.enqueue({source, pane});
+            }
+        }
+    }
+    pumpSimilarRefresh(allowTest);
+}
+
+void MainWindow::pumpSimilarRefresh(bool allowTest) {
+    while (!similarJobs.isEmpty()) {
+        const auto job = similarJobs.dequeue();
+        if (!job.source || !job.pane || !job.pane->sources.contains(job.source)) continue;
+        QPointer<MainWindow> safe(this);
+        suggestSimilarLive(job.source, job.pane, allowTest, [safe, allowTest] {
+            if (safe) QTimer::singleShot(0, safe, [safe, allowTest] { if (safe) safe->pumpSimilarRefresh(allowTest); });
+        });
+        return;
+    }
+    similarRefreshBusy = false;
+    if (similarRefreshAgain) {
+        similarRefreshAgain = false;
+        if (allowTest) QTimer::singleShot(0, this, [this] { refreshAllSimilarLive(true); });
+        else scheduleSimilarRefresh();
+    }
+}
+
+void MainWindow::tryReplaceOfflineYoutube(Pane *pane, const QJsonObject &row) {
+    const QString video = str(row["id"]);
+    if (!pane || str(row["platform"]) != "youtube" || videoId(video) != video) return;
+    bool possible = false;
+    for (auto source : pane->sources)
+        if (source && !source->isVod && source->platform == "youtube" && source->id != video &&
+            (!source->header.contains("live") || !source->header["live"].toBool())) possible = true;
+    if (!possible) return;
+    const QString key = QString::number(quintptr(pane), 16) + ":video:" + video;
+    if (pendingYoutubeReplacements.contains(key)) return;
+    pendingYoutubeReplacements.insert(key);
+    QPointer<MainWindow> safe(this); QPointer<Pane> safePane(pane);
+    net.bytes(Network::query("https://www.youtube.com/watch", {{"v", video}}),
+              [safe, safePane, key, video](QByteArray bytes, QString error) {
+        if (!safe) return;
+        safe->pendingYoutubeReplacements.remove(key);
+        if (!safePane || !error.isEmpty()) return;
+        const auto details = embeddedJson(QString::fromUtf8(bytes), "ytInitialPlayerResponse")["videoDetails"].toObject();
+        const QString channel = str(details["channelId"]);
+        static const QRegularExpression channelId("^UC[A-Za-z0-9_-]{22}$");
+        if (str(details["videoId"]) == video && details["isLive"].toBool() && channelId.match(channel).hasMatch())
+            safe->applyYoutubeReplacement(safePane, video, channel);
+    }, "GET", {}, {{"User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36"}},
+       16 * 1024 * 1024, Network::DefaultTimeoutMs, Network::Lane::YouTubeRead);
+}
+
+void MainWindow::verifyOfflineYoutube(Pane *pane, Source *old, const QString &video, const QString &channel) {
+    if (!pane || !old || !pane->sources.contains(old)) return;
+    const QString oldVideo = old->id;
+    const QString key = QString::number(quintptr(pane), 16) + ":old:" + oldVideo + ':' + video;
+    if (pendingYoutubeReplacements.contains(key)) return;
+    pendingYoutubeReplacements.insert(key);
+    QPointer<MainWindow> safe(this); QPointer<Pane> safePane(pane); QPointer<Source> safeOld(old);
+    net.bytes(Network::query("https://www.youtube.com/watch", {{"v", oldVideo}}),
+              [safe, safePane, safeOld, key, oldVideo, video, channel](QByteArray bytes, QString error) {
+        if (!safe) return;
+        safe->pendingYoutubeReplacements.remove(key);
+        if (!safePane || !safeOld || !safePane->sources.contains(safeOld) || !error.isEmpty()) return;
+        const auto player = embeddedJson(QString::fromUtf8(bytes), "ytInitialPlayerResponse");
+        const auto details = player["videoDetails"].toObject();
+        const auto broadcast = at(player, {"microformat", "playerMicroformatRenderer", "liveBroadcastDetails"}).toObject();
+        const bool stillLive = details["isLive"].toBool() || broadcast["isLiveNow"].toBool();
+        const bool offline = !stillLive && ((details["isLive"].isBool() && !details["isLive"].toBool()) ||
+                             (broadcast["isLiveNow"].isBool() && !broadcast["isLiveNow"].toBool()) ||
+                             !str(broadcast["endTimestamp"]).isEmpty());
+        if (str(details["videoId"]) == oldVideo && str(details["channelId"]) == channel && offline)
+            safe->applyYoutubeReplacement(safePane, video, channel, oldVideo);
+    }, "GET", {}, {{"User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36"}},
+       16 * 1024 * 1024, Network::DefaultTimeoutMs, Network::Lane::YouTubeRead);
+}
+
+void MainWindow::applyYoutubeReplacement(Pane *pane, const QString &video, const QString &channel,
+                                         const QString &verifiedOld) {
+    if (!pane) return;
+    QList<Source *> outdated;
+    QList<QPointer<Source>> toVerify;
+    for (auto source : pane->sources) {
+        if (!source || source->isVod || source->platform != "youtube" || source->id == video) continue;
+        if (!source->header.contains("live") || source->room().isEmpty()) {
+            const QString key = QString::number(quintptr(pane), 16) + ":wait:" + source->key + ':' + video;
+            if (pendingYoutubeReplacements.contains(key)) continue;
+            pendingYoutubeReplacements.insert(key);
+            auto *waiter = new QObject(this);
+            QPointer<MainWindow> safe(this); QPointer<Pane> safePane(pane); QPointer<Source> safeSource(source);
+            const auto completed = QSharedPointer<bool>::create(false);
+            const auto cleanup = [safe, key, waiter, completed] {
+                if (*completed) return;
+                *completed = true;
+                if (safe) safe->pendingYoutubeReplacements.remove(key);
+                waiter->deleteLater();
+            };
+            connect(source, &Source::changed, waiter, [safe, safePane, safeSource, video, channel, cleanup, completed] {
+                if (*completed) return;
+                if (!safeSource || !safePane || !safeSource->header.contains("live") || safeSource->room().isEmpty()) return;
+                cleanup();
+                if (safe && safePane) safe->applyYoutubeReplacement(safePane, video, channel);
+            });
+            QTimer::singleShot(20000, waiter, cleanup);
+        } else if (!source->header["live"].toBool() && source->room() == channel) {
+            if (source->id == verifiedOld) outdated << source;
+            else toVerify << source;
+        }
+    }
+    if (!outdated.isEmpty()) {
+        auto *replacement = hub.source("youtube", video);
+        const QString previousTarget = pane->target->currentData().toString();
+        QString desiredTarget = previousTarget;
+        QList<Source *> sources;
+        for (auto source : pane->sources) {
+            if (!source) continue;
+            if (outdated.contains(source)) {
+                if (source->key == previousTarget) desiredTarget = replacement->key;
+                if (!sources.contains(replacement)) sources << replacement;
+            } else if (!sources.contains(source)) sources << source;
+        }
+        pane->setSources(sources);
+        const int index = pane->target->findData(desiredTarget);
+        if (index >= 0) pane->target->setCurrentIndex(index);
+        if (auto *dialog = similarDialogs.value(pane).data()) {
+            if (auto *list = dialog->findChild<QListWidget *>("similar-live-channels")) {
+                for (int i = list->count() - 1; i >= 0; --i) {
+                    const auto item = list->item(i)->data(Qt::UserRole).toJsonObject();
+                    if (str(item["platform"]) == "youtube" && str(item["id"]) == video) delete list->takeItem(i);
+                }
+                if (!list->count()) dialog->hide();
+            }
+        }
+    }
+    for (auto source : toVerify) if (source) verifyOfflineYoutube(pane, source, video, channel);
+}
+
+void MainWindow::suggestSimilarLive(Source *source, Pane *pane, bool allowTest, std::function<void()> finished) {
+    if ((testMode && !allowTest) || !source || !pane || source->isVod) { if (finished) finished(); return; }
+    if (source->platform == "youtube" && str(source->header["channel"]).isEmpty() && source->room().isEmpty()) {
         auto *waiter = new QObject(this);
         QPointer<Source> safeSource(source); QPointer<Pane> safePane(pane);
-        connect(source, &Source::changed, waiter, [this, waiter, safeSource, safePane, allowTest] {
+        connect(source, &Source::changed, waiter, [this, waiter, safeSource, safePane, allowTest, finished] {
             if (!safeSource || !safePane || str(safeSource->header["channel"]).isEmpty()) return;
             disconnect(safeSource, nullptr, waiter, nullptr);
-            waiter->deleteLater(); suggestSimilarLive(safeSource, safePane, allowTest);
+            waiter->deleteLater(); suggestSimilarLive(safeSource, safePane, allowTest, finished);
         });
-        QTimer::singleShot(15000, waiter, &QObject::deleteLater);
+        QTimer::singleShot(15000, waiter, [waiter, finished] { waiter->deleteLater(); if (finished) finished(); });
         return;
     }
     QString name = source->platform == "youtube" ? str(source->header["channel"]) : source->id;
     name = name.toLower(); name.remove(QRegularExpression("[^a-z0-9_-]"));
-    if (name.size() < 3 || name.size() > 21) return;
+    const bool validName = name.size() >= 3 && name.size() <= 21;
+    const bool directYoutube = source->platform == "youtube" && !source->header["live"].toBool() && !source->room().isEmpty();
+    if (!validName && !directYoutube) { if (finished) finished(); return; }
     QString base = name;
     static const QStringList prefixes{"livesdo_", "livedo_", "livesde_", "livede_", "lives_", "live_",
                                       "livesdo", "livedo", "livesde", "livede"};
@@ -1124,9 +1287,11 @@ void MainWindow::suggestSimilarLive(Source *source, Pane *pane, bool allowTest) 
         candidates << variant + "_live" << "live_" + variant << "livesdo_" + variant;
     }
     candidates.removeDuplicates();
+    if (!validName) candidates.clear();
     struct Search {
         int remaining = 0, next = 0, active = 0;
         bool dismissed = false;
+        bool completed = false;
         QList<QPair<QString, QString>> requests;
         QSet<QString> seen;
         QPointer<QDialog> dialog;
@@ -1135,75 +1300,117 @@ void MainWindow::suggestSimilarLive(Source *source, Pane *pane, bool allowTest) 
     };
     auto state = QSharedPointer<Search>::create();
     QPointer<MainWindow> self(this); QPointer<Pane> safePane(pane); QPointer<Source> safeSource(source);
-    auto finish = [self, safePane, safeSource, state](QString platform, QString name, QJsonArray streams) {
-        if (!self || !safePane || !safeSource || state->dismissed || !safePane->sources.contains(safeSource)) return;
+    auto complete = [state, finished] {
+        if (state->completed) return;
+        state->completed = true;
+        if (finished) finished();
+    };
+    auto finish = [self, safePane, safeSource, state, complete](QString platform, QString name, QJsonArray streams) {
+        if (!self || !safePane || !safeSource || state->dismissed || !safePane->sources.contains(safeSource)) { complete(); return; }
         for (const auto &v : streams) {
             auto row = v.toObject(); row["platform"] = platform; row["name"] = name;
             const QString id = str(row["id"]), key = platform + ':' + id;
             if (id.isEmpty() || state->seen.contains(key)) continue;
+            if (platform == "youtube" && streams.size() == 1) self->tryReplaceOfflineYoutube(safePane, row);
             bool already = false;
             for (auto existing : safePane->sources)
                 if (existing && existing->platform == platform && existing->id == id) already = true;
             if (already) continue;
             state->seen.insert(key);
             if (!state->dialog) {
-                auto *dialog = new QDialog(self);
-                state->dialog = dialog;
-                dialog->setAttribute(Qt::WA_DeleteOnClose);
-                dialog->setWindowTitle(self->cfg.T("Similar live channels"));
-                auto *layout = new QVBoxLayout(dialog);
-                layout->addWidget(label(self->cfg, "Similar names may belong to different people. Select streams to mix:", true));
-                auto *list = new QListWidget(dialog);
-                state->list = list;
-                list->setObjectName("similar-live-channels");
-                layout->addWidget(list);
-                auto *progress = label(self->cfg, "Looking for more live channels…");
-                state->progress = progress; layout->addWidget(progress);
-                auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
-                buttons->button(QDialogButtonBox::Ok)->setText(self->cfg.T("Mix selected"));
-                connect(dialog, &QDialog::finished, dialog, [state](int) { state->dismissed = true; });
-                connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
-                connect(buttons, &QDialogButtonBox::accepted, dialog, [self, safePane, list, dialog] {
-                    if (!self || !safePane) { dialog->reject(); return; }
-                    QList<Source *> sources;
-                    for (auto existing : safePane->sources) if (existing) sources << existing;
-                    for (int i = 0; i < list->count(); ++i) if (list->item(i)->checkState() == Qt::Checked) {
-                        const auto row = list->item(i)->data(Qt::UserRole).toJsonObject();
-                        if (auto *added = self->hub.source(str(row["platform"]), str(row["id"])); added && !sources.contains(added)) sources << added;
-                    }
-                    safePane->setSources(sources); dialog->accept();
-                });
-                layout->addWidget(buttons); dialog->resize(480, 280);
+                auto *dialog = self->similarDialogs.value(safePane.data()).data();
+                if (dialog && !dialog->isVisible()) dialog = nullptr;
+                if (dialog) {
+                    state->dialog = dialog;
+                    state->list = dialog->findChild<QListWidget *>("similar-live-channels");
+                    state->progress = dialog->findChild<QLabel *>("similar-live-progress");
+                } else {
+                    dialog = new QDialog(self);
+                    state->dialog = dialog;
+                    self->similarDialogs[safePane.data()] = dialog;
+                    dialog->setAttribute(Qt::WA_DeleteOnClose);
+                    dialog->setWindowTitle(self->cfg.T("Similar live channels"));
+                    auto *layout = new QVBoxLayout(dialog);
+                    layout->addWidget(label(self->cfg, "Similar names may belong to different people. Select streams to mix:", true));
+                    auto *list = new QListWidget(dialog);
+                    state->list = list;
+                    list->setObjectName("similar-live-channels");
+                    layout->addWidget(list);
+                    auto *progress = label(self->cfg, "Looking for more live channels…");
+                    progress->setObjectName("similar-live-progress");
+                    state->progress = progress; layout->addWidget(progress);
+                    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+                    buttons->button(QDialogButtonBox::Ok)->setText(self->cfg.T("Mix selected"));
+                    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+                    connect(buttons, &QDialogButtonBox::accepted, dialog, [self, safePane, list, dialog] {
+                        if (!self || !safePane) { dialog->reject(); return; }
+                        QList<Source *> sources;
+                        QList<QJsonObject> selected;
+                        for (auto existing : safePane->sources) if (existing) sources << existing;
+                        for (int i = 0; i < list->count(); ++i) if (list->item(i)->checkState() == Qt::Checked) {
+                            const auto row = list->item(i)->data(Qt::UserRole).toJsonObject();
+                            selected << row;
+                            if (auto *added = self->hub.source(str(row["platform"]), str(row["id"])); added && !sources.contains(added)) sources << added;
+                        }
+                        safePane->setSources(sources);
+                        for (const auto &row : selected) if (str(row["platform"]) == "youtube") self->tryReplaceOfflineYoutube(safePane, row);
+                        dialog->accept();
+                    });
+                    layout->addWidget(buttons); dialog->resize(480, 280);
+                }
+                connect(dialog, &QDialog::finished, dialog, [state, complete](int) { state->dismissed = true; complete(); });
             }
+            if (!state->list) continue;
+            bool listed = false;
+            for (int i = 0; i < state->list->count(); ++i) {
+                const auto existing = state->list->item(i)->data(Qt::UserRole).toJsonObject();
+                if (str(existing["platform"]) == platform && str(existing["id"]) == id) { listed = true; break; }
+            }
+            if (listed) continue;
             auto *item = new QListWidgetItem(platform + " · " + name + " — " + str(row["title"]), state->list);
             item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
             item->setCheckState(Qt::Unchecked); item->setData(Qt::UserRole, row);
             if (!state->dialog->isVisible()) state->dialog->show();
         }
-        if (--state->remaining == 0 && state->progress) state->progress->setText(self->cfg.T("Search complete"));
+        if (--state->remaining == 0) {
+            if (state->progress) state->progress->setText(self->cfg.T("Search complete"));
+            if (state->dialog && state->list && !state->list->count()) state->dialog->reject();
+            complete();
+        }
     };
+    if (directYoutube)
+        state->requests.append({"youtube_channel", source->room()});
     for (const auto &candidate : candidates) {
         if (candidate.size() > 30) continue;
         for (const auto &platform : QStringList{"twitch", "kick", "youtube"})
             if (source->platform != platform) state->requests.append({platform, candidate});
     }
     state->remaining = state->requests.size();
-    if (!state->remaining) return;
+    if (!state->remaining) { complete(); return; }
     auto pump = std::make_shared<std::function<void()>>();
     std::weak_ptr<std::function<void()>> weakPump = pump;
-    *pump = [this, state, finish, weakPump, self, safeSource, safePane] {
-      if (!self || !safeSource || !safePane || state->dismissed || !safePane->sources.contains(safeSource)) return;
+    const bool cacheResults = bool(finished);
+    *pump = [this, state, finish, complete, weakPump, self, safeSource, safePane, cacheResults] {
+      if (!self || !safeSource || !safePane || state->dismissed || !safePane->sources.contains(safeSource)) { complete(); return; }
       auto next = weakPump.lock();
       if (!next) return;
-      while (!state->dismissed && state->active < 6 && state->next < state->requests.size()) {
+      while (!state->completed && !state->dismissed && state->active < 6 && state->next < state->requests.size()) {
         const auto request = state->requests[state->next++];
         const QString platform = request.first, candidate = request.second;
+        const QString resultPlatform = platform == "youtube_channel" ? QString("youtube") : platform;
+        const QString cacheKey = platform + ':' + candidate;
         ++state->active;
-        auto completed = [state, finish, next, platform, candidate](QJsonArray streams) {
+        auto completed = [state, finish, next, self, resultPlatform, candidate, cacheResults, cacheKey](QJsonArray streams) {
             --state->active;
-            finish(platform, candidate, streams);
-            (*next)();
+            if (self && cacheResults) self->similarRefreshCache[cacheKey] = streams;
+            finish(resultPlatform, candidate, streams);
+            if (!state->completed) (*next)();
         };
+        if (cacheResults && similarRefreshCache.contains(cacheKey)) {
+            const auto cached = similarRefreshCache.value(cacheKey);
+            QTimer::singleShot(0, this, [completed, cached] { completed(cached); });
+            continue;
+        }
         if (platform == "twitch") {
             const QJsonObject body{{"query", "query($login:String!){user(login:$login){login displayName stream{id title}}}"},
                                    {"variables", QJsonObject{{"login", candidate}}}};
@@ -1222,6 +1429,10 @@ void MainWindow::suggestSimilarLive(Source *source, Pane *pane, bool allowTest) 
                 if (error.isEmpty() && !live.isEmpty() && !kickLogin("kick:" + candidate).isEmpty())
                     result.append(QJsonObject{{"id", candidate}, {"title", live["session_title"]}});
                 completed(result);
+            });
+        } else if (platform == "youtube_channel") {
+            hub.savedStreams({{"channel_id", candidate}}, [completed](QJsonObject data, QString error) {
+                completed(error.isEmpty() ? data["streams"].toArray() : QJsonArray());
             });
         } else {
             hub.savedStreams({{"channel_id", "@" + candidate}}, [completed](QJsonObject data, QString error) {

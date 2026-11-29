@@ -32,6 +32,8 @@
   "Polls in your channel": "Enquetes no seu canal",
   "Pinned message": "Mensagem fixada",
   "Poll": "Enquete",
+  "Hide poll": "Ocultar enquete",
+  "Hide predict": "Ocultar aposta",
   "Pinned Twitch messages require moderator access. Twitch polls are available only in your own channel.": "Mensagens fixadas da Twitch exigem acesso de moderador. Enquetes da Twitch só estão disponíveis no seu próprio canal.",
   "[Earlier message unavailable]": "[Mensagem anterior indisponível]",
   "[message deleted]": "[mensagem excluída]",

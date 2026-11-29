@@ -266,6 +266,7 @@ class Hub : public QObject {
   signals:
     void message(Source *source, yc::Message message);
     void sourceChanged(Source *source);
+    void liveStarted(QString platform, QString login);
     void notice(QString text);
     void alertPlayed(bool live);
     void twitchAvatarsReady();

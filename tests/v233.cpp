@@ -124,9 +124,9 @@ void NativeTests::pollAndPredictionResults() {
     pollStatus="TERMINATED"; twitch->refreshDecorations();
     QVERIFY(twitch->activePoll["ended"].toBool());
     Pane pane(&app->hub, {twitch}); pane.show();
-    auto labels=pane.decorations->findChildren<QLabel *>("chat-decoration");
-    QVERIFY(labels.size()>=2); QVERIFY(labels[0]->text().contains("Poll result"));
-    QVERIFY(labels[1]->text().contains("Prediction result"));
+    auto headings=pane.decorations->findChildren<QLabel *>("engagement-heading");
+    QCOMPARE(headings.size(), 2); QVERIFY(headings[0]->text().contains("Poll result"));
+    QVERIFY(headings[1]->text().contains("Prediction result"));
     auto *yt=app->hub.source("youtube","0sfDth4lMLc");
     QJsonObject poll{{"question",QJsonObject{{"simpleText","Choose"}}},
                      {"choices",QJsonArray{QJsonObject{{"text",QJsonObject{{"simpleText","A"}}}},
