@@ -77,6 +77,10 @@ void NativeTests::engagementPanelsHideOnHover() {
     QTest::mouseMove(pane->input, QPoint(4, 4)); QCoreApplication::processEvents();
     QTest::mouseMove(ytPanel, QPoint(10, 10));
     QTRY_VERIFY_WITH_TIMEOUT(!hideYt->isHidden(), 1000);
+    yt->setDecorations({}, {{"id", "yt-1"}, {"text", "YouTube question"}, {"options", "Yes (60%) · No (40%)"}});
+    ytPanel = panelFor("poll", yt); QVERIFY(ytPanel);
+    hideYt = ytPanel->findChild<QToolButton *>("hide-poll"); QVERIFY(hideYt);
+    QTRY_VERIFY_WITH_TIMEOUT(!hideYt->isHidden(), 1000);
     QTest::mouseMove(pane->input, QPoint(4, 4));
     QTRY_VERIFY_WITH_TIMEOUT(hideYt->isHidden(), 1000);
     QEvent leave(QEvent::Leave); QApplication::sendEvent(ytPanel, &leave); QVERIFY(hideYt->isHidden());
