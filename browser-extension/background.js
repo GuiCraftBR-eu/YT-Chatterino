@@ -46,10 +46,15 @@ function liveUrl(raw) {
   if (!match || ["directory","downloads","jobs","login","p","settings","signup","subscriptions","turbo","videos","wallet","categories","browse","search"].includes(match[1].toLowerCase())) return "";
   return (twitch ? "https://www.twitch.tv/" : "https://kick.com/") + match[1].toLowerCase();
 }
-function youtubeChatId(raw) {
+function youtubeChatUrl(raw) {
   let url; try { url = new URL(raw); } catch (_) { return ""; }
   if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443") ||
       !["www.youtube.com", "youtube.com", "m.youtube.com"].includes(url.hostname.toLowerCase()) || url.pathname !== "/live_chat") return "";
+  return url;
+}
+function youtubeChatId(raw) {
+  const url = youtubeChatUrl(raw);
+  if (!url) return "";
   const id = url.searchParams.get("v") || "";
   return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : "";
 }
@@ -230,8 +235,16 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
   const tab = sender.tab.id;
   if (message.type === "youtube-chat-state") {
     if (!Number.isInteger(sender.frameId) || sender.frameId <= 0) return;
-    const video=youtubeChatId(sender.url);
-    if (!video || youtubeChatId(message.url) !== video) return;
+    const frameUrl=youtubeChatUrl(sender.url), reportedUrl=youtubeChatUrl(message.url);
+    if (!frameUrl || !reportedUrl || frameUrl.href !== reportedUrl.href) return;
+    let video=youtubeChatId(sender.url);
+    if (!video) {
+      if (frameUrl.searchParams.has("v") || !frameUrl.searchParams.get("continuation")) return;
+      const watch=liveUrl(message.referrer);
+      if (!watch.startsWith("https://www.youtube.com/watch?v=")) return;
+      video=watch.slice("https://www.youtube.com/watch?v=".length);
+      if (message.video !== video) return;
+    }
     const state=liveStates.get(tab);
     if (!state || state.url !== "https://www.youtube.com/watch?v=" + video ||
         (sender.tab.url && liveUrl(sender.tab.url) !== state.url)) return;

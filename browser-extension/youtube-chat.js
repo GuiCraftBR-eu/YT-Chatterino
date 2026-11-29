@@ -4,10 +4,30 @@ const api = globalThis.browser || globalThis.chrome;
 const clean = (value, limit=400) => (value || '').replace(/\s+/g, ' ').trim().slice(0, limit);
 const shown = node => !!node && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
 
-function videoId() {
-  if (!['www.youtube.com','youtube.com','m.youtube.com'].includes(location.hostname.toLowerCase()) || location.pathname !== '/live_chat') return '';
-  const id = new URL(location.href).searchParams.get('v') || '';
+function watchVideo(raw) {
+  let url; try { url = new URL(raw); } catch (_) { return ''; }
+  if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443') ||
+      !['www.youtube.com','youtube.com','m.youtube.com'].includes(url.hostname.toLowerCase())) return '';
+  const live = url.pathname.match(/^\/live\/([A-Za-z0-9_-]{11})\/?$/);
+  const id = url.pathname === '/watch' ? (url.searchParams.get('v') || '') : (live?.[1] || '');
   return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : '';
+}
+function videoId() {
+  let url; try { url = new URL(location.href); } catch (_) { return ''; }
+  if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443') ||
+      !['www.youtube.com','youtube.com','m.youtube.com'].includes(url.hostname.toLowerCase()) || url.pathname !== '/live_chat') return '';
+  if (url.searchParams.has('v')) {
+    const id = url.searchParams.get('v') || '';
+    return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : '';
+  }
+  if (!url.searchParams.get('continuation')) return '';
+  const id = watchVideo(document.referrer);
+  if (!id) return '';
+  // A YouTube SPA navigation may leave the old chat frame alive briefly.
+  try {
+    if (typeof window !== 'undefined' && window.parent !== window && watchVideo(window.parent.location.href) !== id) return '';
+  } catch (_) { /* The background script also verifies the current tab URL. */ }
+  return id;
 }
 function snapshot() {
   const roots = [...document.querySelectorAll('yt-live-chat-poll-renderer')].filter(shown);
@@ -21,10 +41,14 @@ function snapshot() {
   const selected = nodes.some(node => node.hasAttribute('selected'));
   const waiting = nodes.some(node => node.hasAttribute('vote-request-in-flight'));
   const results = nodes.some(node => node.hasAttribute('has-voted'));
-  const open = choices.length === nodes.length && choices.length > 0 && !results && !waiting &&
+  const signIn = document.querySelector('#input-panel a[href^="https://accounts.google.com/"]');
+  const open = choices.length === nodes.length && choices.length > 0 && !results && !waiting && !shown(signIn) &&
     nodes.every(node => {
-      const content = node.querySelector('#content');
-      return shown(node.querySelector('#endpoint')) && !!content && !content.hasAttribute('disabled');
+      const content = node.querySelector('#content'), endpoint = node.querySelector('#endpoint');
+      const href = endpoint?.getAttribute?.('href') || '';
+      return shown(endpoint) && !!content && !content.hasAttribute('disabled') &&
+        content.getAttribute?.('aria-disabled') !== 'true' &&
+        !/^(?:https:\/\/accounts\.google\.com\/|\/signin(?:[/?#]|$))/i.test(href);
     });
   return {text,choices,state:selected && results && !waiting ? 'voted' : open ? 'open' : 'unavailable'};
 }
@@ -75,8 +99,9 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
   return true;
 });
 function report() {
-  if (!videoId()) return;
-  api.runtime.sendMessage({type:'youtube-chat-state',url:location.href,poll:snapshot() || {}}).catch(() => {});
+  const video = videoId();
+  if (!video) return;
+  api.runtime.sendMessage({type:'youtube-chat-state',url:location.href,video,referrer:document.referrer || '',poll:snapshot() || {}}).catch(() => {});
 }
 setInterval(report, 2000);
 report();

@@ -830,7 +830,7 @@ void Source::refreshDecorations() {
                     auto option = choice.toObject();
                     choices << str(option["title"]) + " (" + QString::number(option["votes"].toInt()) + ")";
                 }
-                state = {{"text", item["title"]}, {"options", choices.join(" · ")}, {"ended", status != "ACTIVE"}};
+                state = {{"id", item["id"]}, {"text", item["title"]}, {"options", choices.join(" · ")}, {"ended", status != "ACTIVE"}};
                 break;
             }
             self->setDecorations(self->pinned, state);
@@ -858,7 +858,7 @@ void Source::refreshDecorations() {
                                   self->hub->cfg->T("points") + ")";
                     if (!choice.isEmpty()) choices << choice;
                 }
-                state = {{"text", item["title"]}, {"options", choices.join(" · ")},
+                state = {{"id", item["id"]}, {"text", item["title"]}, {"options", choices.join(" · ")},
                          {"ended", status == "RESOLVED" || status == "CANCELED"}, {"status", status}};
                 break;
             }
@@ -890,7 +890,7 @@ void Source::youtubeApiPollState(const QJsonObject &data) {
             if (!choice.isEmpty()) choices << choice;
         }
         const bool ended = str(metadata["status"]).compare("closed", Qt::CaseInsensitive) == 0;
-        state = {{"text", question}, {"options", choices.join(" · ")}, {"ended", ended}};
+        state = {{"id", at(data, {"activePollItem", "id"})}, {"text", question}, {"options", choices.join(" · ")}, {"ended", ended}};
         if (ended) pollResultTimer.start(180000); else pollResultTimer.stop();
     }
     setDecorations(pinned, state);
@@ -921,6 +921,7 @@ void Source::youtubeBannerActions(const QJsonArray &actions) {
         if (!panel.isEmpty()) {
             const auto poll = at(panel, {"panelToShow", "liveChatActionPanelRenderer", "contents", "pollRenderer"}).toObject();
             QString question = textOf(poll["question"]);
+            if (question.isEmpty()) question = textOf(at(poll, {"header", "pollHeaderRenderer", "pollQuestion"}));
             if (question.isEmpty()) question = textOf(at(poll, {"header", "pollHeaderRenderer", "title"}));
             QStringList choices;
             QJsonArray choiceNames;
@@ -930,7 +931,7 @@ void Source::youtubeBannerActions(const QJsonArray &actions) {
             }
             if (!question.isEmpty() || !choices.isEmpty()) {
                 pollResultTimer.stop();
-                pollState = {{"text", question}, {"options", choices.join(" · ")}, {"choices", choiceNames}};
+                pollState = {{"id", poll["liveChatPollId"]}, {"text", question}, {"options", choices.join(" · ")}, {"choices", choiceNames}};
             }
         }
         if (action.contains("closeLiveChatActionPanelAction") && !pollState.isEmpty()) {
@@ -959,8 +960,8 @@ void Source::youtubeWebPollState(const QJsonObject &response) {
         const auto entity = node["liveChatPollStateEntity"].toObject();
         if (entity.isEmpty()) return;
         const auto runs = at(entity, {"collapsedMetadataText", "runs"}).toArray();
-        if (runs.size() >= 3) {
-            const QString question = str(runs[2].toObject()["text"]);
+        if (str(state["text"]).isEmpty() && runs.size() >= 2) {
+            const QString question = str(runs.last().toObject()["text"]).trimmed();
             if (!question.isEmpty()) state["text"] = question;
         }
         const auto names = state["choices"].toArray();
@@ -969,7 +970,12 @@ void Source::youtubeWebPollState(const QJsonObject &response) {
             QStringList choices;
             for (int i = 0; i < names.size(); ++i) {
                 QString choice = str(names[i]);
-                const auto ratio = ratios[i].toObject()["value"].toObject()["voteRatio"];
+                QJsonObject vote;
+                for (int j = 0; j < ratios.size(); ++j) {
+                    const auto item = ratios[j].toObject();
+                    if (item.value("key").toInt(j) == i) { vote = item["value"].toObject(); break; }
+                }
+                const auto ratio = vote["voteRatio"];
                 if (ratio.isDouble()) {
                     double value = ratio.toDouble();
                     if (value >= 0 && value <= 1) value *= 100;
@@ -3210,6 +3216,7 @@ void Hub::liveChange(QString platform, QString login, QString name, bool live, b
     if (first || !live || old) {
         return;
     }
+    emit liveStarted(platform, login);
     auto a = cfg->feature("alerts");
     bool watch = opened && a[platform == "kick" ? "all_kick" : "all_twitch"].toBool(true);
     for (const auto &v : a["excluded"].toArray()) {

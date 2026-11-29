@@ -33,6 +33,13 @@ class MainWindow : public QMainWindow {
     QHash<QString, QPointer<ThreadWindow>> threads;
     QList<QPointer<QDialog>> popupWindows;
     QTimer sessionTimer;
+    QTimer similarRefreshTimer;
+    struct SimilarJob { QPointer<Source> source; QPointer<Pane> pane; };
+    QQueue<SimilarJob> similarJobs;
+    QHash<Pane *, QPointer<QDialog>> similarDialogs;
+    QHash<QString, QJsonArray> similarRefreshCache;
+    QSet<QString> pendingYoutubeReplacements;
+    bool similarRefreshBusy = false, similarRefreshAgain = false;
     bool restoring = false, testMode = false, obsDockMode = false;
     QPointer<Pane> obsPane;
     QTimer obsYoutubeTimer;
@@ -47,7 +54,15 @@ class MainWindow : public QMainWindow {
     void pruneSources();
     void addChats(QString mode = "tabs", Pane *anchor = nullptr);
     void openChats(const QStringList &links, QString mode = "tabs", Pane *anchor = nullptr);
-    void suggestSimilarLive(Source *source, Pane *pane, bool allowTest = false);
+    void suggestSimilarLive(Source *source, Pane *pane, bool allowTest = false,
+                            std::function<void()> finished = {});
+    void scheduleSimilarRefresh();
+    void refreshAllSimilarLive(bool allowTest = false);
+    void pumpSimilarRefresh(bool allowTest = false);
+    void tryReplaceOfflineYoutube(Pane *pane, const QJsonObject &row);
+    void verifyOfflineYoutube(Pane *pane, Source *old, const QString &video, const QString &channel);
+    void applyYoutubeReplacement(Pane *pane, const QString &video, const QString &channel,
+                                 const QString &verifiedOld = {});
     void reconnectChannel(Source *source, Pane *pane, bool allowTest = false);
     void showSettings(QString page = "Accounts");
     void gearMenu();

@@ -4,6 +4,44 @@
 #include <algorithm>
 
 namespace yc {
+class EngagementPanel final : public QWidget {
+  public:
+    EngagementPanel(const QString &kind, const QString &heading, const QString &hideText, QWidget *parent)
+        : QWidget(parent) {
+        setObjectName("engagement-" + kind);
+        setAttribute(Qt::WA_StyledBackground);
+        setStyleSheet("QWidget#engagement-poll, QWidget#engagement-prediction { background:#1c1c20; border:0; border-left:2px solid #9147ff; }");
+        body = new QVBoxLayout(this);
+        body->setContentsMargins(0, 0, 0, 0); body->setSpacing(0);
+        auto *title = new QHBoxLayout;
+        title->setContentsMargins(4, 2, 4, 0); title->setSpacing(4);
+        auto *label = new QLabel(heading, this);
+        label->setObjectName("engagement-heading");
+        label->setWordWrap(true);
+        label->setStyleSheet("color:#e9e9ec; background:transparent;");
+        label->setTextFormat(Qt::PlainText);
+        title->addWidget(label, 1);
+        hideButton = new QToolButton(this);
+        hideButton->setObjectName("hide-" + kind);
+        hideButton->setText(hideText);
+        hideButton->setStyleSheet("QToolButton { color:#c7a6ff; background:#25232a; border:0; padding:2px 6px; } QToolButton:hover { background:#39333f; }");
+        hideButton->hide();
+        title->addWidget(hideButton);
+        body->addLayout(title);
+    }
+    QVBoxLayout *body = nullptr;
+    QToolButton *hideButton = nullptr;
+  protected:
+    void enterEvent(QEnterEvent *event) override {
+        QWidget::enterEvent(event);
+        hideButton->show();
+    }
+    void leaveEvent(QEvent *event) override {
+        QWidget::leaveEvent(event);
+        hideButton->hide();
+    }
+};
+
 class CachedChatLabel final : public QLabel {
   public:
     CachedChatLabel(const QString &html, Images *images, QVector<QStringList> emotes, QWidget *parent)
@@ -380,6 +418,28 @@ static QImage roleBadge(const QString &role, int size) {
     p.setRenderHint(QPainter::Antialiasing);
     p.scale(image.width() / 18., image.height() / 18.);
     p.setPen(Qt::NoPen);
+    if (role == "kick-staff" || role == "kick-verified") {
+        QLinearGradient green(3, 16, 13, 2);
+        green.setColorAt(0, QColor("#1eff00")); green.setColorAt(1, QColor("#00ff8c"));
+        p.setBrush(green);
+        if (role == "kick-staff") {
+            p.drawPolygon(QPolygonF{{2,1},{7,1},{7,5},{9,5},{9,3},{11,3},{11,1},{16,1},
+                                    {16,6},{14,6},{14,8},{12,8},{12,10},{14,10},{14,12},
+                                    {16,12},{16,17},{11,17},{11,15},{9,15},{9,13},{7,13},{7,17},{2,17}});
+        } else {
+            QPolygonF seal;
+            constexpr double pi = 3.141592653589793;
+            for (int i = 0; i < 20; ++i) {
+                const double angle = (i * 18 - 90) * pi / 180;
+                const double radius = i % 2 ? 7.0 : 9.0;
+                seal << QPointF(9 + radius * std::cos(angle), 9 + radius * std::sin(angle));
+            }
+            p.drawPolygon(seal);
+            p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor("#101012"), 2.1, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPolyline(QPolygonF{{4.2,9.0},{7.5,12.0},{13.6,5.8}});
+        }
+        return image;
+    }
     if (role == "verified") {
         QPainterPath seal;
         constexpr double pi = 3.141592653589793;
@@ -617,9 +677,11 @@ QSharedPointer<QTextDocument> ChatView::document(int row) {
                 badge = full;
             }
         }
+        const bool kickSpecial = source && source->platform == "kick" &&
+                                 (badge.role == "staff" || badge.role == "verified");
         if (source && source->isVod && badge.urls.isEmpty() && badge.role != "owner" &&
             badge.role != "moderator" && badge.role != "subscriber" && badge.role != "vip" &&
-            !(source->platform == "kick" && badge.role == "og")) continue;
+            !(source->platform == "kick" && badge.role == "og") && !kickSpecial) continue;
         QString label = badge.label;
         if (label.isEmpty() || (label.startsWith('[') && label.endsWith(']'))) {
             if (badge.role == "owner") label = hub->cfg->T(source && source->platform == "twitch" ? "Broadcaster" : "Owner");
@@ -630,12 +692,18 @@ QSharedPointer<QTextDocument> ChatView::document(int row) {
             else { label = badge.id; label.replace('-', ' '); label.replace('_', ' '); }
         }
         const bool youtubeVerified = source && source->platform == "youtube" && badge.role == "verified";
-        if (youtubeVerified || (badge.urls.isEmpty() && (badge.role == "owner" || badge.role == "moderator" ||
+        bool kickFallback = kickSpecial && badge.urls.isEmpty();
+        if (kickSpecial && !badge.urls.isEmpty()) {
+            detail.urls.insert(badge.urls.first());
+            kickFallback = hub->images->get(badge.urls, isVisible()).isNull();
+        }
+        if (youtubeVerified || kickFallback || (badge.urls.isEmpty() && (badge.role == "owner" || badge.role == "moderator" ||
                                                         badge.role == "subscriber" || badge.role == "vip" ||
                                                         (source && source->platform == "kick" && badge.role == "og")))) {
             const int size = a["badge_size"].toInt(18);
-            QString url = "badge:" + badge.role;
-            doc->addResource(QTextDocument::ImageResource, QUrl(url), roleBadge(badge.role, size));
+            const QString iconRole = kickFallback ? "kick-" + badge.role : badge.role;
+            QString url = "badge:" + iconRole;
+            doc->addResource(QTextDocument::ImageResource, QUrl(url), roleBadge(iconRole, size));
             QTextImageFormat f;
             f.setName(url);
             f.setWidth(size);
@@ -2409,14 +2477,47 @@ void Pane::refreshDecorations() {
         delete item;
     }
     int count = 0;
+    const auto hiddenPanel = [](QHash<QString, QJsonObject> &hidden, const QString &key, const QJsonObject &value) {
+        const QString text = str(value["text"]).simplified(), id = str(value["id"]);
+        if (text.isEmpty()) { hidden.remove(key); return false; }
+        auto saved = hidden.value(key);
+        if (saved.isEmpty()) return false;
+        const QString previousId = str(saved["id"]);
+        if (str(saved["text"]) != text || (!id.isEmpty() && !previousId.isEmpty() && id != previousId)) {
+            hidden.remove(key); return false;
+        }
+        if (previousId.isEmpty() && !id.isEmpty()) { saved["id"] = id; hidden[key] = saved; }
+        return true;
+    };
     for (auto source : sources) {
         if (!source) continue;
+        QVBoxLayout *sectionBox = box;
+        QWidget *sectionParent = decorations;
+        const auto beginPanel = [&](const QString &kind, const QString &heading, const QJsonObject &value) {
+            QString title = heading;
+            if (sources.size() > 1) title += " · " + source->name();
+            auto *panel = new EngagementPanel(kind, title, hub->cfg->T(kind == "poll" ? "Hide poll" : "Hide predict"), decorations);
+            panel->setProperty("sourceKey", source->key);
+            box->addWidget(panel);
+            sectionBox = panel->body; sectionParent = panel;
+            auto *hidden = kind == "poll" ? &hiddenPolls : &hiddenPredictions;
+            const QString key = source->key;
+            const QJsonObject saved{{"text", str(value["text"]).simplified()}, {"id", value["id"]}};
+            connect(panel->hideButton, &QToolButton::clicked, this, [this, hidden, key, saved] {
+                (*hidden)[key] = saved;
+                QTimer::singleShot(0, this, [this] { refreshDecorations(); });
+            });
+        };
         const auto add = [&](const QString &heading, const QJsonObject &value, const QString &action = QString(), bool withEmotes = false) -> QLabel * {
             if (str(value["text"]).isEmpty()) return nullptr;
-            QString text = heading;
-            if (sources.size() > 1) text += " · " + source->name();
+            QString text;
+            if (sectionParent == decorations) {
+                text = heading;
+                if (sources.size() > 1) text += " · " + source->name();
+                text += "\n";
+            }
             const QString author = str(value["name"]);
-            text += "\n" + (author.isEmpty() ? QString() : author + ": ");
+            text += (author.isEmpty() ? QString() : author + ": ");
             const int bodyStart = text.size();
             const QString body = str(value["text"]);
             text += body;
@@ -2479,7 +2580,7 @@ void Pane::refreshDecorations() {
             }
             appendText(text.mid(offset), offset);
             html.replace("\n", "<br>");
-            auto *label = new CachedChatLabel(html, hub->images, displayedEmotes, decorations);
+            auto *label = new CachedChatLabel(html, hub->images, displayedEmotes, sectionParent);
             label->setObjectName("chat-decoration");
             label->setTextFormat(Qt::RichText);
             label->setWordWrap(true);
@@ -2488,10 +2589,12 @@ void Pane::refreshDecorations() {
                 const QUrl url(link);
                 if (url.isValid() && (url.scheme() == "http" || url.scheme() == "https")) QDesktopServices::openUrl(url);
             });
-            label->setStyleSheet("background:#1c1c20; color:#e9e9ec; border-left:2px solid #9147ff; padding:4px;");
-            box->addWidget(label);
+            label->setStyleSheet(sectionParent == decorations
+                ? "background:#1c1c20; color:#e9e9ec; border-left:2px solid #9147ff; padding:4px;"
+                : "background:transparent; color:#e9e9ec; padding:2px 4px 4px 4px;");
+            sectionBox->addWidget(label);
             if (!action.isEmpty() && source->platform == "twitch" && !source->isVod && !value["ended"].toBool()) {
-                auto *open = new QToolButton(decorations);
+                auto *open = new QToolButton(sectionParent);
                 open->setObjectName("open-twitch-engagement");
                 open->setText(hub->cfg->T(action));
                 open->setToolTip(hub->cfg->T("Open the prediction in your browser to load its choices."));
@@ -2502,7 +2605,7 @@ void Pane::refreshDecorations() {
                     if (target && (!openBrowserPanel || !openBrowserPanel(target, kind)))
                         QDesktopServices::openUrl(QUrl("https://www.twitch.tv/" + target->id));
                 });
-                box->addWidget(open, 0, Qt::AlignRight);
+                sectionBox->addWidget(open, 0, Qt::AlignRight);
             }
             ++count;
             return label;
@@ -2519,72 +2622,78 @@ void Pane::refreshDecorations() {
         }
         QString pollHeading = hub->cfg->T(poll.value("ended").toBool() ? "Poll result" : "Poll");
         if (poll.value("last_observed").toBool()) pollHeading += " · " + hub->cfg->T("last observed");
-        add(pollHeading, poll);
         const auto browserPoll = source->browserPoll;
         const auto question = str(browserPoll["text"]);
         const auto key = source->key;
         if (!question.isEmpty() && pollQuestions.value(key) != question) {
             pollQuestions[key] = question; pollSelection.remove(key); pollFeedback.remove(key);
         }
-        const auto choices = browserPoll["choices"].toArray();
-        if ((source->platform == "twitch" || source->platform == "kick" || source->platform == "youtube") && !source->isVod && !question.isEmpty() &&
-            (source->activePoll.isEmpty() || (!source->activePoll.value("ended").toBool() &&
-                (str(source->activePoll.value("text")).isEmpty() || str(source->activePoll.value("text")).simplified() == question)))) {
-            if (str(browserPoll["state"]) == "open" && !choices.isEmpty() && voteBrowserPoll) {
-                auto *row = new QWidget(decorations);
-                auto *layout = new QHBoxLayout(row); layout->setContentsMargins(2, 0, 2, 0);
-                auto *select = new QComboBox(row); select->setObjectName(source->platform + "-poll-choice");
-                select->addItem(hub->cfg->T("Choose an option"), QString());
-                for (const auto &value : choices) {
-                    const auto choice = value.toObject();
-                    select->addItem(str(choice["label"]), str(choice["id"]));
-                }
-                const int previous = select->findData(pollSelection.value(key));
-                select->setCurrentIndex(qMax(0, previous));
-                connect(select, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, select, key] {
-                    pollSelection[key] = select->currentData().toString();
-                });
-                auto *vote = new QPushButton(hub->cfg->T("Vote"), row); vote->setObjectName(source->platform + "-poll-vote");
-                vote->setEnabled(select->currentIndex() > 0 && !pollRequests.contains(key));
-                connect(select, qOverload<int>(&QComboBox::currentIndexChanged), vote, [this, vote, key](int index) {
-                    vote->setEnabled(index > 0 && !pollRequests.contains(key));
-                });
-                QPointer<Source> target(source);
-                connect(vote, &QPushButton::clicked, this, [this, target, select, vote, key, question] {
-                    if (!target || pollRequests.contains(key) || select->currentIndex() <= 0) return;
-                    const auto choice = select->currentData().toString(), label = select->currentText();
-                    pollRequests.insert(key); vote->setEnabled(false);
-                    pollFeedback[key] = "Sending vote…";
-                    QPointer<Pane> safe(this);
-                    voteBrowserPoll(target, question, choice, label, [safe, key, question](QJsonObject result, QString error) {
-                        if (!safe) return;
-                        safe->pollRequests.remove(key);
-                        if (safe->pollQuestions.value(key) != question) return;
-                        const auto status = str(result["status"]);
-                        const QMap<QString, QString> messages{{"confirmed", "Vote confirmed."},
-                            {"already_voted", "Your vote was already recorded."}, {"ended", "This poll has ended."},
-                            {"changed", "The poll changed. Choose again."}, {"tab_closed", "The browser tab was closed."},
-                            {"unavailable", "Voting is unavailable in the browser tab."},
-                            {"uncertain", "Vote may have been submitted, but it was not confirmed. Check the browser before retrying."}};
-                        safe->pollFeedback[key] = error.isEmpty() ? messages.value(status, "Voting is unavailable in the browser tab.") : error;
-                        QTimer::singleShot(0, safe, [safe] { if (safe) safe->refreshDecorations(); });
+        const bool canHidePoll = source->platform == "twitch" || source->platform == "youtube";
+        const bool pollIsHidden = canHidePoll && hiddenPanel(hiddenPolls, key, poll);
+        if (!pollIsHidden) {
+            if (canHidePoll && !str(poll["text"]).isEmpty()) beginPanel("poll", pollHeading, poll);
+            add(pollHeading, poll);
+            const auto choices = browserPoll["choices"].toArray();
+            if ((source->platform == "twitch" || source->platform == "kick" || source->platform == "youtube") && !source->isVod && !question.isEmpty() &&
+                (source->activePoll.isEmpty() || (!source->activePoll.value("ended").toBool() &&
+                    (str(source->activePoll.value("text")).isEmpty() || str(source->activePoll.value("text")).simplified() == question)))) {
+                if (str(browserPoll["state"]) == "open" && !choices.isEmpty() && voteBrowserPoll) {
+                    auto *row = new QWidget(sectionParent);
+                    auto *layout = new QHBoxLayout(row); layout->setContentsMargins(2, 0, 2, 0);
+                    auto *select = new QComboBox(row); select->setObjectName(source->platform + "-poll-choice");
+                    select->addItem(hub->cfg->T("Choose an option"), QString());
+                    for (const auto &value : choices) {
+                        const auto choice = value.toObject();
+                        select->addItem(str(choice["label"]), str(choice["id"]));
+                    }
+                    const int previous = select->findData(pollSelection.value(key));
+                    select->setCurrentIndex(qMax(0, previous));
+                    connect(select, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, select, key] {
+                        pollSelection[key] = select->currentData().toString();
                     });
-                });
-                layout->addWidget(select, 1); layout->addWidget(vote); box->addWidget(row);
-            } else if (str(browserPoll["state"]) == "voted" && pollFeedback.value(key).isEmpty()) {
-                pollFeedback[key] = "Your vote was already recorded.";
+                    auto *vote = new QPushButton(hub->cfg->T("Vote"), row); vote->setObjectName(source->platform + "-poll-vote");
+                    vote->setEnabled(select->currentIndex() > 0 && !pollRequests.contains(key));
+                    connect(select, qOverload<int>(&QComboBox::currentIndexChanged), vote, [this, vote, key](int index) {
+                        vote->setEnabled(index > 0 && !pollRequests.contains(key));
+                    });
+                    QPointer<Source> target(source);
+                    connect(vote, &QPushButton::clicked, this, [this, target, select, vote, key, question] {
+                        if (!target || pollRequests.contains(key) || select->currentIndex() <= 0) return;
+                        const auto choice = select->currentData().toString(), label = select->currentText();
+                        pollRequests.insert(key); vote->setEnabled(false);
+                        pollFeedback[key] = "Sending vote…";
+                        QPointer<Pane> safe(this);
+                        voteBrowserPoll(target, question, choice, label, [safe, key, question](QJsonObject result, QString error) {
+                            if (!safe) return;
+                            safe->pollRequests.remove(key);
+                            if (safe->pollQuestions.value(key) != question) return;
+                            const auto status = str(result["status"]);
+                            const QMap<QString, QString> messages{{"confirmed", "Vote confirmed."},
+                                {"already_voted", "Your vote was already recorded."}, {"ended", "This poll has ended."},
+                                {"changed", "The poll changed. Choose again."}, {"tab_closed", "The browser tab was closed."},
+                                {"unavailable", "Voting is unavailable in the browser tab."},
+                                {"uncertain", "Vote may have been submitted, but it was not confirmed. Check the browser before retrying."}};
+                            safe->pollFeedback[key] = error.isEmpty() ? messages.value(status, "Voting is unavailable in the browser tab.") : error;
+                            QTimer::singleShot(0, safe, [safe] { if (safe) safe->refreshDecorations(); });
+                        });
+                    });
+                    layout->addWidget(select, 1); layout->addWidget(vote); sectionBox->addWidget(row);
+                } else if (str(browserPoll["state"]) == "voted" && pollFeedback.value(key).isEmpty()) {
+                    pollFeedback[key] = "Your vote was already recorded.";
+                }
+                if (!pollFeedback.value(key).isEmpty()) {
+                    auto *status = new QLabel(hub->cfg->T(pollFeedback.value(key)), sectionParent);
+                    status->setObjectName(source->platform + "-poll-status"); status->setWordWrap(true);
+                    status->setStyleSheet("color:#bcbcc6; padding:2px 4px;"); sectionBox->addWidget(status);
+                }
             }
-            if (!pollFeedback.value(key).isEmpty()) {
-                auto *status = new QLabel(hub->cfg->T(pollFeedback.value(key)), decorations);
+            if (question.isEmpty() && !pollFeedback.value(key).isEmpty()) {
+                auto *status = new QLabel(hub->cfg->T(pollFeedback.value(key)), sectionParent);
                 status->setObjectName(source->platform + "-poll-status"); status->setWordWrap(true);
-                status->setStyleSheet("color:#bcbcc6; padding:2px 4px;"); box->addWidget(status);
+                status->setStyleSheet("color:#bcbcc6; padding:2px 4px;"); sectionBox->addWidget(status); ++count;
             }
         }
-        if (question.isEmpty() && !pollFeedback.value(key).isEmpty()) {
-            auto *status = new QLabel(hub->cfg->T(pollFeedback.value(key)), decorations);
-            status->setObjectName(source->platform + "-poll-status"); status->setWordWrap(true);
-            status->setStyleSheet("color:#bcbcc6; padding:2px 4px;"); box->addWidget(status); ++count;
-        }
+        sectionBox = box; sectionParent = decorations;
         QString predictionHeading = hub->cfg->T(prediction.value("ended").toBool() ? "Prediction result" : "Prediction");
         if (str(prediction.value("status")) == "LOCKED") predictionHeading += " · " + hub->cfg->T("Locked");
         if (str(prediction.value("status")) == "CANCELED") predictionHeading += " · " + hub->cfg->T("Canceled");
@@ -2597,60 +2706,65 @@ void Pane::refreshDecorations() {
             !source->activePrediction.value("ended").toBool() && (predictionStatus.isEmpty() || predictionStatus == "ACTIVE") &&
             (str(source->activePrediction.value("text")).isEmpty() ||
              str(source->activePrediction.value("text")).simplified() == predictionQuestion);
-        add(predictionHeading, prediction, !predictionReady && predictionStatus != "LOCKED" ? "Load prediction" : QString());
         if (predictionQuestion.isEmpty()) {
             predictionQuestions.remove(key); predictionSelection.remove(key); predictionPoints.remove(key);
         }
         if (!predictionQuestion.isEmpty() && predictionQuestions.value(key) != predictionQuestion) {
             predictionQuestions[key] = predictionQuestion; predictionSelection.remove(key); predictionFeedback.remove(key); predictionPoints.remove(key);
         }
-        if (predictionReady) {
-            auto *row = new QWidget(decorations);
-            auto *layout = new QHBoxLayout(row); layout->setContentsMargins(2, 0, 2, 0);
-            auto *select = new QComboBox(row); select->setObjectName("twitch-prediction-choice");
-            select->addItem(hub->cfg->T("Choose an outcome"), QString());
-            for (const auto &value : predictionChoices) {
-                const auto choice = value.toObject(); select->addItem(str(choice["label"]), str(choice["id"]));
-            }
-            select->setCurrentIndex(qMax(0, select->findData(predictionSelection.value(key))));
-            connect(select, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, select, key] {
-                predictionSelection[key] = select->currentData().toString();
-            });
-            auto *points = new QSpinBox(row); points->setObjectName("twitch-prediction-points");
-            points->setRange(1, 250000); points->setValue(predictionPoints.value(key, 10)); points->setSuffix(" " + hub->cfg->T("points"));
-            connect(points, qOverload<int>(&QSpinBox::valueChanged), this, [this, key](int amount) { predictionPoints[key] = amount; });
-            auto *place = new QPushButton(hub->cfg->T("Predict"), row); place->setObjectName("twitch-prediction-place");
-            place->setEnabled(select->currentIndex() > 0 && !predictionRequests.contains(key));
-            connect(select, qOverload<int>(&QComboBox::currentIndexChanged), place, [this, place, key](int index) {
-                place->setEnabled(index > 0 && !predictionRequests.contains(key));
-            });
-            QPointer<Source> target(source);
-            connect(place, &QPushButton::clicked, this, [this, target, select, points, place, key, predictionQuestion] {
-                if (!target || predictionRequests.contains(key) || select->currentIndex() <= 0) return;
-                const auto choice = select->currentData().toString(), outcome = select->currentText();
-                const int amount = points->value();
-                if (QMessageBox::question(this, hub->cfg->T("Confirm prediction"),
-                    hub->cfg->T("Predict {outcome} with {points} points?", {{"outcome", outcome}, {"points", QString::number(amount)}})) != QMessageBox::Yes) return;
-                predictionRequests.insert(key); place->setEnabled(false); predictionFeedback[key] = "Sending prediction…";
-                QPointer<Pane> safe(this);
-                predictInBrowser(target, predictionQuestion, choice, outcome, amount, [safe, key, predictionQuestion](QJsonObject result, QString error) {
-                    if (!safe) return;
-                    safe->predictionRequests.remove(key);
-                    if (safe->predictionQuestions.value(key) != predictionQuestion) return;
-                    const QMap<QString, QString> messages{{"needs_confirmation", "Finish Twitch's required confirmation in the browser."},
-                        {"changed", "The prediction changed. Choose again."}, {"tab_closed", "The browser tab was closed."},
-                        {"unavailable", "Prediction is unavailable in the browser tab."},
-                        {"uncertain", "Prediction may have been submitted, but it was not confirmed. Check Twitch before retrying."}};
-                    safe->predictionFeedback[key] = error.isEmpty() ? messages.value(str(result["status"]), "Prediction is unavailable in the browser tab.") : error;
-                    QTimer::singleShot(0, safe, [safe] { if (safe) safe->refreshDecorations(); });
+        const bool canHidePrediction = source->platform == "twitch";
+        const bool predictionIsHidden = canHidePrediction && hiddenPanel(hiddenPredictions, key, prediction);
+        if (!predictionIsHidden) {
+            if (canHidePrediction && !str(prediction["text"]).isEmpty()) beginPanel("prediction", predictionHeading, prediction);
+            add(predictionHeading, prediction, !predictionReady && predictionStatus != "LOCKED" ? "Load prediction" : QString());
+            if (predictionReady) {
+                auto *row = new QWidget(sectionParent);
+                auto *layout = new QHBoxLayout(row); layout->setContentsMargins(2, 0, 2, 0);
+                auto *select = new QComboBox(row); select->setObjectName("twitch-prediction-choice");
+                select->addItem(hub->cfg->T("Choose an outcome"), QString());
+                for (const auto &value : predictionChoices) {
+                    const auto choice = value.toObject(); select->addItem(str(choice["label"]), str(choice["id"]));
+                }
+                select->setCurrentIndex(qMax(0, select->findData(predictionSelection.value(key))));
+                connect(select, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, select, key] {
+                    predictionSelection[key] = select->currentData().toString();
                 });
-            });
-            layout->addWidget(select, 1); layout->addWidget(points); layout->addWidget(place); box->addWidget(row);
-        }
-        if (!predictionFeedback.value(key).isEmpty()) {
-            auto *status = new QLabel(hub->cfg->T(predictionFeedback.value(key)), decorations);
-            status->setObjectName("twitch-prediction-status"); status->setWordWrap(true);
-            status->setStyleSheet("color:#bcbcc6; padding:2px 4px;"); box->addWidget(status); ++count;
+                auto *points = new QSpinBox(row); points->setObjectName("twitch-prediction-points");
+                points->setRange(1, 250000); points->setValue(predictionPoints.value(key, 10)); points->setSuffix(" " + hub->cfg->T("points"));
+                connect(points, qOverload<int>(&QSpinBox::valueChanged), this, [this, key](int amount) { predictionPoints[key] = amount; });
+                auto *place = new QPushButton(hub->cfg->T("Predict"), row); place->setObjectName("twitch-prediction-place");
+                place->setEnabled(select->currentIndex() > 0 && !predictionRequests.contains(key));
+                connect(select, qOverload<int>(&QComboBox::currentIndexChanged), place, [this, place, key](int index) {
+                    place->setEnabled(index > 0 && !predictionRequests.contains(key));
+                });
+                QPointer<Source> target(source);
+                connect(place, &QPushButton::clicked, this, [this, target, select, points, place, key, predictionQuestion] {
+                    if (!target || predictionRequests.contains(key) || select->currentIndex() <= 0) return;
+                    const auto choice = select->currentData().toString(), outcome = select->currentText();
+                    const int amount = points->value();
+                    if (QMessageBox::question(this, hub->cfg->T("Confirm prediction"),
+                        hub->cfg->T("Predict {outcome} with {points} points?", {{"outcome", outcome}, {"points", QString::number(amount)}})) != QMessageBox::Yes) return;
+                    predictionRequests.insert(key); place->setEnabled(false); predictionFeedback[key] = "Sending prediction…";
+                    QPointer<Pane> safe(this);
+                    predictInBrowser(target, predictionQuestion, choice, outcome, amount, [safe, key, predictionQuestion](QJsonObject result, QString error) {
+                        if (!safe) return;
+                        safe->predictionRequests.remove(key);
+                        if (safe->predictionQuestions.value(key) != predictionQuestion) return;
+                        const QMap<QString, QString> messages{{"needs_confirmation", "Finish Twitch's required confirmation in the browser."},
+                            {"changed", "The prediction changed. Choose again."}, {"tab_closed", "The browser tab was closed."},
+                            {"unavailable", "Prediction is unavailable in the browser tab."},
+                            {"uncertain", "Prediction may have been submitted, but it was not confirmed. Check Twitch before retrying."}};
+                        safe->predictionFeedback[key] = error.isEmpty() ? messages.value(str(result["status"]), "Prediction is unavailable in the browser tab.") : error;
+                        QTimer::singleShot(0, safe, [safe] { if (safe) safe->refreshDecorations(); });
+                    });
+                });
+                layout->addWidget(select, 1); layout->addWidget(points); layout->addWidget(place); sectionBox->addWidget(row);
+            }
+            if (!predictionFeedback.value(key).isEmpty()) {
+                auto *status = new QLabel(hub->cfg->T(predictionFeedback.value(key)), sectionParent);
+                status->setObjectName("twitch-prediction-status"); status->setWordWrap(true);
+                status->setStyleSheet("color:#bcbcc6; padding:2px 4px;"); sectionBox->addWidget(status); ++count;
+            }
         }
     }
     decorations->setVisible(count > 0 && !detached);
