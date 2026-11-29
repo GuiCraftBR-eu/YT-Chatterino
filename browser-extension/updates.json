@@ -3,9 +3,9 @@
     "vod-sync@yt-chatterino.local": {
       "updates": [
         {
-          "version": "2.5.8",
-          "update_link": "https://github.com/GuiCraftBR-eu/YT-Chatterino/releases/download/v2.5.8/YT-Chatterino-Firefox-2.5.8.xpi",
-          "update_hash": "sha256:795b394fd689a4e5b80f91f73fd3dc3dcc002984f7918aec54c66cef6fd73227"
+          "version": "2.6.0",
+          "update_link": "https://github.com/GuiCraftBR-eu/YT-Chatterino/releases/download/v2.6.0/YT-Chatterino-Firefox-2.6.0.xpi",
+          "update_hash": "sha256:01f5d32299def2e5405feedab8e406604a0448f483ae3c5a9ce1b961cd448353"
         }
       ]
     }
