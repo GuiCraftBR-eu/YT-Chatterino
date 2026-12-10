@@ -150,6 +150,8 @@ class NativeTests : public QObject {
     void independentFontsAndShortcuts();
     void largePaneCapRetainsHistoryAcrossAppearance();
     void layoutMixSplitAndLegacySession();
+    void balanceSplitsUsesEqualPaneSizes();
+    void noticeExpiryReclaimsChatSpace();
     void emptyWindowKeepsAddControls();
     void threadWindowLiveUpdatesAndDeletedTarget();
     void settingsSearchLanguageAndFontControls();

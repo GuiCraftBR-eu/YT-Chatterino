@@ -265,6 +265,34 @@ async function changeKickRole(message) {
     kickRolePending=false;
   }
 }
+function twitchHypePanel(chatRoot) {
+  const column = chatRoot.closest('[data-a-target="right-column-chat-bar"]') || chatRoot;
+  const bannerSelector = '[class*="hypeTrainBanner--"], [data-test-selector="hype-train-banner"]';
+  const buttonSelector = '[aria-controls="hype-train-expanded-view"]';
+  const banner = [...column.querySelectorAll(bannerSelector)].find(visiblePollNode) ||
+    [...column.querySelectorAll(buttonSelector)].find(visiblePollNode);
+  if (!banner) return {};
+
+  const button = banner.matches(buttonSelector) ? banner :
+    [...banner.querySelectorAll(buttonSelector + ', [class*="bannerButton--"][aria-controls]')].find(visiblePollNode);
+  const progress = [...banner.querySelectorAll('[role="progressbar"]')].find(visiblePollNode);
+  const timer = [...banner.querySelectorAll('[role="timer"]')].find(visiblePollNode);
+  const label = cleanPollText(button?.getAttribute('aria-label') || banner.getAttribute('aria-label'), 256);
+  const visibleText = cleanPollText(banner.innerText, 256);
+  const goldenKappa = /\bgolden\s+kappa\b|\bkappa\s+dorad[oa]\b|\bkappa\s+dourad[oa]\b/i;
+  const isGolden = [label, visibleText, progress?.getAttribute('aria-label') || ''].some(text => goldenKappa.test(text));
+  const fallback = isGolden ? "Golden Kappa Train" : "Hype Train";
+  const title = isGolden && !goldenKappa.test(label) ? visibleText : label;
+  const text = title || label || visibleText || fallback;
+  const now = Number(progress?.getAttribute('aria-valuenow') ?? NaN);
+  const goal = Number(progress?.getAttribute('aria-valuemax') ?? NaN);
+  const options = [];
+  if (Number.isFinite(now) && now >= 0 && Number.isFinite(goal) && goal > 0) options.push(now + '/' + goal);
+  const time = cleanPollText(timer?.innerText, 100);
+  if (time) options.push(time);
+  return {text, options:options.join(' · '), ...(isGolden ? {kind:"golden_kappa"} : {})};
+}
+
 function twitchChatPanels() {
   if (!["www.twitch.tv", "twitch.tv", "m.twitch.tv"].includes(location.hostname.toLowerCase())) return undefined;
   const shown = node => !!node && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden";
@@ -332,20 +360,7 @@ function twitchChatPanels() {
   };
   const poll = card("poll");
   const prediction = twitchPredictionSnapshot() || card("prediction");
-  // The current Twitch banner uses a generated class prefix and an accessible
-  // progress bar. Limit inspection to the channel's visible chat, not the page.
-  const banners=[...chatRoot.querySelectorAll('[class*="hypeTrainBanner--"], [class*="bannerButton--"][aria-controls], [data-test-selector="hype-train-banner"]')].filter(shown);
-  const banner=banners.find(node => node.matches?.('[class*="bannerButton--"], [data-test-selector="hype-train-banner"]')) || banners[0];
-  const progress=banner?.querySelector('[role="progressbar"]');
-  const timer=banner?.querySelector('[role="timer"]');
-  const progressNow=Number(progress?.getAttribute('aria-valuenow'));
-  const progressMax=Number(progress?.getAttribute('aria-valuemax'));
-  const parts=[];
-  if (progress && Number.isFinite(progressNow) && Number.isFinite(progressMax) && progressMax > 0 && progressNow >= 0)
-    parts.push(`${progressNow}/${progressMax}`);
-  const time=clean(timer?.innerText,100); if (time) parts.push(time);
-  const hype=banner ? {text:clean(banner.getAttribute('aria-label') || banner.innerText || 'Hype Train',256),options:parts.join(' · ')} : {};
-  return {available:true, pin, hype,
+  return {available:true, pin, hype:twitchHypePanel(chatRoot),
     poll:poll.text ? poll : panel('[data-test-selector="poll-banner"], .poll-card'),
     prediction:prediction.text ? prediction : panel('[data-test-selector="community-prediction-banner"], .community-prediction-summary')};
 }

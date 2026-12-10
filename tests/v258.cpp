@@ -42,6 +42,12 @@ void NativeTests::pinnedEmotesAndHypeTrain() {
     QVERIFY(points); QCOMPARE(points->value(), 125);
     auto hypeLabel = pane->hypeLabels.value(twitch->key); QVERIFY(hypeLabel);
     QVERIFY(hypeLabel->text().contains("60/100"));
+    updated["hype"] = QJsonObject{{"kind", "golden_kappa"}, {"text", "Level 2"}, {"options", "220/1000 · 0:44"}};
+    app->vodBridge->processLiveState(client, {{"tab", 7}, {"url", "https://www.twitch.tv/guicraft_"}, {"chat", updated}});
+    QVERIFY(hypeLabel);
+    QVERIFY(hypeLabel->text().startsWith("Golden Kappa Train"));
+    QVERIFY(hypeLabel->text().contains("220/1000"));
+    QVERIFY(points);
     twitch->setDecorations({{"text", "Another pin"}}, {});
     auto *rebuilt = pane->findChild<QSpinBox *>("twitch-prediction-points"); QVERIFY(rebuilt);
     QCOMPARE(rebuilt->value(), 125);
@@ -53,6 +59,7 @@ void NativeTests::pinnedEmotesAndHypeTrain() {
     QCOMPARE(newPoints->value(), 10);
     app->vodBridge->removeLivePlayer(client + ":7");
     QVERIFY(twitch->browserHype.isEmpty());
+    QVERIFY(!pane->hypeLabels.contains(twitch->key));
 }
 
 void NativeTests::recentActivityGroupsAndFilters() {

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YT-Chatterino",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "Synchronize streams and send selected poll, prediction, and moderation actions from YT-Chatterino.",
   "permissions": [],
   "host_permissions": [

@@ -250,6 +250,7 @@ class Workspace : public QWidget {
     QPointer<Pane> zoomed;
     QList<QPointer<QWidget>> zoomHidden;
     void toggleZoom(Pane *pane);
+    void balanceSplits();
     QList<Pane *> panes() const;
     Pane *add(QList<Source *> sources, Pane *anchor = nullptr, Qt::Orientation orientation = Qt::Horizontal);
     void closePane(Pane *pane);

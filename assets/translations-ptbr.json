@@ -522,6 +522,7 @@
   "The Kick role change was not confirmed. Check Kick before retrying.": "A alteração de cargo na Kick não foi confirmada. Verifique na Kick antes de tentar novamente.",
   "Kick role changes require a signed-in channel tab with an empty chat input.": "Para alterar cargos na Kick, abra a aba do canal com a conta conectada e deixe o campo do chat vazio.",
   "Hype Train": "Trem do Hype",
+  "Golden Kappa Train": "Trem do Kappa Dourado",
   "Open the Twitch chat in your browser with the extension connected to show its pinned message, Hype Train, polls and predictions. Some Twitch confirmations still need the browser. Official API access may require channel permissions.": "Abra o chat da Twitch no navegador com a extensão conectada para ver a mensagem fixada, o Trem do Hype, enquetes e apostas. Algumas confirmações da Twitch ainda precisam ser feitas no navegador. O acesso à API oficial pode exigir permissões do canal.",
   "Recent activity": "Atividade recente",
   "Recent activity…": "Atividade recente…",

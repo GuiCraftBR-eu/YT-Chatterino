@@ -157,6 +157,11 @@ MainWindow::MainWindow(QString profile, bool testing, bool obsDock, bool embedde
                         "QToolButton#chat-control:hover{background:#303037;color:#fff;}"
                         "QToolButton#chat-control:pressed{background:#3b3b44;}");
     setCentralWidget(tabs);
+    auto *notices = statusBar();
+    notices->hide();
+    connect(notices, &QStatusBar::messageChanged, notices, [notices](const QString &message) {
+        notices->setVisible(!message.isEmpty());
+    });
     tabs->tabBar()->installEventFilter(this);
     tabs->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
     auto *strip = new QWidget(tabs);
@@ -1742,16 +1747,9 @@ void MainWindow::populatePaneMenu(QMenu &menu, Pane *p) {
         }
     });
     auto *balance = layoutMenu->addAction(cfg.T("Balance splits"), this, [this] {
-        if (auto *w = current()) {
-            for (auto *s : w->findChildren<QSplitter *>()) {
-                QList<int> sizes;
-                for (int i = 0; i < s->count(); ++i) {
-                    sizes << 1;
-                }
-                s->setSizes(sizes);
-            }
-        }
+        if (auto *w = current()) w->balanceSplits();
     });
+    balance->setObjectName("balance-splits");
     const bool hasSplits = current() && current()->panes().size() > 1;
     zoom->setEnabled(hasSplits);
     balance->setEnabled(hasSplits);

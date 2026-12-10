@@ -271,8 +271,10 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     const name=typeof message.name === "string" ? message.name.trim().slice(0,100) : "";
     const state={type:"live-state",tab,url,live:message.live === true && !!name,name};
     if ((url.startsWith("https://www.twitch.tv/") || url.startsWith("https://kick.com/")) && message.chat && typeof message.chat === "object") {
+      const hype=panel(message.chat.hype);
+      if (hype.text && message.chat.hype?.kind === "golden_kappa") hype.kind="golden_kappa";
       state.chat={available:message.chat.available === true,pin:panel(message.chat.pin),
-        poll:panel(message.chat.poll),prediction:panel(message.chat.prediction),hype:panel(message.chat.hype)};
+        poll:panel(message.chat.poll),prediction:panel(message.chat.prediction),hype};
       youtubeFrames.delete(tab);
     } else if (url.startsWith("https://www.youtube.com/watch?v=")) {
       const frame=youtubeFrames.get(tab);

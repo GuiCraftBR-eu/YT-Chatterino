@@ -2,6 +2,7 @@
 #include "automod.hpp"
 #include <QBuffer>
 #include <algorithm>
+#include <numeric>
 
 namespace yc {
 class EngagementPanel final : public QWidget {
@@ -2456,11 +2457,15 @@ void Pane::refreshChatModes() {
     chatModesLabel->setVisible(!detached && !labels.isEmpty());
 }
 
+static QString hypeHeading(const Config &cfg, const QJsonObject &hype) {
+    return cfg.T(str(hype["kind"]) == "golden_kappa" ? "Golden Kappa Train" : "Hype Train");
+}
+
 void Pane::refreshHype(Source *source) {
     if (!source) return;
     auto *label = hypeLabels.value(source->key).data();
     if (!label || source->browserHype.isEmpty()) { refreshDecorations(); return; }
-    QString text = hub->cfg->T("Hype Train");
+    QString text = hypeHeading(*hub->cfg, source->browserHype);
     if (sources.size() > 1) text += " · " + source->name();
     text += "\n" + str(source->browserHype.value("text"));
     const auto options = str(source->browserHype.value("options"));
@@ -2618,7 +2623,7 @@ void Pane::refreshDecorations() {
         const auto prediction = str(source->activePrediction.value("text")).isEmpty() ? source->browserPrediction : source->activePrediction;
         add(hub->cfg->T("Pinned message"), pin, {}, true);
         if (source->platform == "twitch") {
-            if (auto *label = add(hub->cfg->T("Hype Train"), source->browserHype)) hypeLabels[source->key] = label;
+            if (auto *label = add(hypeHeading(*hub->cfg, source->browserHype), source->browserHype)) hypeLabels[source->key] = label;
         }
         QString pollHeading = hub->cfg->T(poll.value("ended").toBool() ? "Poll result" : "Poll");
         if (poll.value("last_observed").toBool()) pollHeading += " · " + hub->cfg->T("last observed");
@@ -3453,6 +3458,62 @@ void Workspace::toggleZoom(Pane *pane) {
         }
         branch = split;
     }
+}
+
+namespace {
+struct SplitTracks {
+    int panes = 0;
+    int handlePixels = 0;
+};
+
+// A perpendicular split occupies one track across this row or column.
+SplitTracks parallelTracks(QWidget *branch, Qt::Orientation orientation) {
+    auto *split = qobject_cast<QSplitter *>(branch);
+    if (!split || split->orientation() != orientation || !split->count()) return {1, 0};
+    SplitTracks result{0, (split->count() - 1) * split->handleWidth()};
+    for (int i = 0; i < split->count(); ++i) {
+        const auto child = parallelTracks(split->widget(i), orientation);
+        result.panes += child.panes;
+        result.handlePixels += child.handlePixels;
+    }
+    return result;
+}
+
+void balanceSplitter(QSplitter *split) {
+    QList<SplitTracks> tracks;
+    SplitTracks total;
+    for (int i = 0; i < split->count(); ++i) {
+        const auto child = parallelTracks(split->widget(i), split->orientation());
+        tracks << child;
+        total.panes += child.panes;
+        total.handlePixels += child.handlePixels;
+    }
+    if (!total.panes) return;
+
+    const auto current = split->sizes();
+    const int available = std::accumulate(current.cbegin(), current.cend(), 0) - total.handlePixels;
+    const int pixels = qMax(total.panes, available);
+    QList<int> sizes;
+    int panes = 0, previousEdge = 0;
+    for (const auto &child : tracks) {
+        panes += child.panes;
+        const int edge = pixels * panes / total.panes;
+        sizes << edge - previousEdge + child.handlePixels;
+        previousEdge = edge;
+    }
+    split->setSizes(sizes);
+    for (int i = 0; i < split->count(); ++i)
+        if (auto *child = qobject_cast<QSplitter *>(split->widget(i))) balanceSplitter(child);
+}
+}
+
+void Workspace::balanceSplits() {
+    if (zoomed) toggleZoom(zoomed);
+    layout->activate();
+    auto *root = layout->count() ? qobject_cast<QSplitter *>(layout->itemAt(0)->widget()) : nullptr;
+    if (!root) return;
+    balanceSplitter(root);
+    emit changed();
 }
 
 Pane *Workspace::add(QList<Source *> sources, Pane *anchor, Qt::Orientation orientation) {

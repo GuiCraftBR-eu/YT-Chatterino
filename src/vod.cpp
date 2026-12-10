@@ -781,9 +781,11 @@ void VodBridge::updateBrowserPanels(const QString &player, const QString &platfo
                                {"state", QStringList{"open", "voted", "ended", "unavailable"}.contains(state) ? state : QString("unavailable")},
                                {"choices", choices}};
         };
+        auto hype = panel(chat["hype"]);
+        if (!hype.isEmpty() && str(at(chat, {"hype", "kind"})) == "golden_kappa") hype["kind"] = "golden_kappa";
         browserPanels[player] = {{"platform", platform}, {"login", login}, {"sequence", double(++browserPanelSequence)},
                                  {"pin", panel(chat["pin"])}, {"poll", panel(chat["poll"])},
-                                 {"prediction", panel(chat["prediction"])}, {"hype", panel(chat["hype"])}};
+                                 {"prediction", panel(chat["prediction"])}, {"hype", hype}};
     }
     if (!oldLogin.isEmpty() && (oldLogin != login || oldPlatform != platform)) refreshBrowserPanels(oldPlatform, oldLogin);
     if (!login.isEmpty()) refreshBrowserPanels(platform, login);

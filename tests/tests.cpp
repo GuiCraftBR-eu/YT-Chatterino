@@ -413,6 +413,68 @@ void NativeTests::layoutMixSplitAndLegacySession() {
     QVERIFY(first->view->mixed);
 }
 
+void NativeTests::balanceSplitsUsesEqualPaneSizes() {
+    auto *youtube = app->hub.source("youtube", "0sfDth4lMLc");
+    auto *workspace = app->addWorkspace({twitch});
+    auto *left = workspace->focusedPane.data();
+    auto *right = workspace->add({youtube}, left, Qt::Horizontal);
+    right->setMinimumWidth(260);
+    app->resize(1080, 760);
+    app->show();
+    QVERIFY(QTest::qWaitForWindowExposed(app.get()));
+    auto *split = qobject_cast<QSplitter *>(left->parentWidget());
+    QVERIFY(split);
+    split->setSizes({720, 350});
+    QVERIFY(qAbs(left->width() - right->width()) > 100);
+
+    QMenu menu;
+    app->populatePaneMenu(menu, left);
+    auto *balance = menu.findChild<QAction *>("balance-splits");
+    QVERIFY(balance && balance->isEnabled());
+    QSignalSpy saved(workspace, &Workspace::changed);
+    balance->trigger();
+    QTRY_VERIFY(qAbs(left->width() - right->width()) <= 1);
+    QCOMPARE(saved.count(), 1);
+
+    auto *middle = workspace->add({twitch}, left, Qt::Horizontal);
+    workspace->toggleZoom(right);
+    QVERIFY(left->isHidden() || left->parentWidget()->isHidden());
+    balance->trigger();
+    QVERIFY(!workspace->zoomed);
+    QVERIFY(left->isVisible() && middle->isVisible() && right->isVisible());
+    QTRY_VERIFY(qAbs(left->width() - middle->width()) <= 1 && qAbs(left->width() - right->width()) <= 1);
+
+    auto *below = workspace->add({youtube}, right, Qt::Vertical);
+    auto *vertical = qobject_cast<QSplitter *>(below->parentWidget());
+    QVERIFY(vertical);
+    QTRY_VERIFY(right->isVisible() && below->isVisible() && vertical->height() > 400);
+    vertical->setSizes({500, 200});
+    QTRY_VERIFY(qAbs(right->height() - below->height()) > 100);
+    balance->trigger();
+    QTRY_VERIFY(qAbs(right->height() - below->height()) <= 1);
+}
+
+void NativeTests::noticeExpiryReclaimsChatSpace() {
+    app->addWorkspace({twitch});
+    app->show();
+    QVERIFY(QTest::qWaitForWindowExposed(app.get()));
+    auto *bar = app->statusBar();
+    QVERIFY(bar->isHidden());
+    const QRect fullChat = app->tabs->geometry();
+    QCOMPARE(fullChat.bottom(), app->contentsRect().bottom());
+    bar->showMessage("Channel saved.", 150);
+    QVERIFY(bar->isVisible());
+    QTRY_VERIFY(app->tabs->height() < fullChat.height());
+    QTRY_VERIFY(bar->isHidden());
+    QTRY_COMPARE(app->tabs->geometry(), fullChat);
+
+    bar->showMessage("Looking for current live broadcasts…");
+    QVERIFY(bar->isVisible());
+    bar->clearMessage();
+    QVERIFY(bar->isHidden());
+    QTRY_COMPARE(app->tabs->geometry(), fullChat);
+}
+
 void NativeTests::emptyWindowKeepsAddControls() {
     app->show();
     QTest::qWait(30);
