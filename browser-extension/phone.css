@@ -19,3 +19,20 @@ dialog{background:#1d1d22;color:#efeff1;border:1px solid #555;border-radius:6px;
 
 .deletion-reason{color:#ddd;font-size:.9em}
 .body a{color:#80bfff}
+
+.embedded-chat body{font-size:13px}.embedded-chat header{gap:6px;flex-wrap:wrap}.embedded-chat header strong{white-space:nowrap}
+.embedded-chat #status{font-size:11px;min-height:unset;max-height:42px;overflow:auto}.embedded-chat .row{padding:3px 6px}
+.embedded-chat .composer button,.embedded-chat .composer input,.embedded-chat .composer select{padding:5px}.embedded-chat .composer select{max-width:33%}
+.engagements{max-height:35vh;overflow:auto;flex-shrink:0;overscroll-behavior:contain;border-bottom:1px solid #38333e}
+.engagement{background:#1a1920;border-left:2px solid #a987ef;padding:5px 7px;overflow-wrap:anywhere}.engagement+.engagement{margin-top:2px}
+.engagement.hype{border-color:#eabf6c}.engagement-heading{min-height:20px;display:flex;align-items:center;justify-content:space-between;gap:6px;color:#d7c7f5}
+.engagement-heading button{font-size:11px;padding:2px 4px}.hide-engagement{visibility:hidden}.engagement:hover .hide-engagement,.engagement:focus-within .hide-engagement{visibility:visible}
+.engagement-progress{color:#b9b4c4;font-size:12px}.engagement-progress:empty,.engagement-actions:empty{display:none}
+.engagement-actions button,.engagement-actions input,.engagement-actions select{padding:4px 6px;font-size:12px;max-width:100%}.engagement-actions form{display:flex;gap:4px;flex-wrap:wrap;padding-top:4px}
+.engagement-actions select{flex:1}.engagement-actions input{width:90px}
+.related-dialog{width:min(95vw,430px);padding:0;max-height:85dvh;overflow:auto}.related-dialog #related-search{margin:6px 10px 10px;padding:5px 7px}.related-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 10px;border-bottom:1px solid #37343e;overflow-wrap:anywhere}
+.related-row a{color:#80bfff}.related-row button{padding:4px 7px;font-size:12px}
+.related-actions{display:flex;gap:6px;padding:6px 10px 10px}.related-dialog .related-actions button{margin:0;padding:5px 7px}
+.activity-entry{padding:6px 10px;border-bottom:1px solid #37343e;overflow-wrap:anywhere}.activity-entry summary{cursor:pointer;font-weight:600}.activity-entry ul{margin:5px 0}
+.confirm-dialog form>div{display:flex;justify-content:flex-end;gap:6px}.confirm-dialog button{padding:6px 8px}
+#chat-feedback{background:#30273f;padding:4px 8px;color:#eee1ff;overflow-wrap:anywhere}

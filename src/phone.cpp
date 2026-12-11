@@ -259,9 +259,12 @@ QJsonObject PhoneServer::renderMessage(const Message &m) const {
         const qint64 seconds = m.replayOffsetMs / 1000;
         timestamp = QString("%1:%2:%3").arg(seconds / 3600).arg((seconds / 60) % 60, 2, 10, QChar('0')).arg(seconds % 60, 2, 10, QChar('0'));
     }
+    const auto tint = highlight(m, *hub->cfg, hub->accounts->names());
     return {{"seq", double(m.seq)}, {"source", m.source}, {"name", m.name}, {"login", m.login},
             {"text", text}, {"time", timestamp},
-            {"color", userColor(m).name()}, {"system", m.system}, {"deleted", m.deleted},
+            {"color", userColor(m).name()},
+            {"highlight", tint.isValid() ? tint.name(QColor::HexRgb) : QString()},
+            {"system", m.system}, {"deleted", m.deleted},
             {"deletionLabel", deletionReasonText(m, *hub->cfg)},
             {"special", m.special}, {"alertKind", m.alertKind}, {"alert", visibleAlertText(m, *hub->cfg)}, {"alertBodyStart", m.alertBodyStart},
             {"badges", badges}, {"emotes", spans}, {"mentions", messageMentions(m)}, {"links", links},
@@ -400,6 +403,30 @@ void PhoneServer::handle(QTcpSocket *socket, QByteArray method, QUrl target,
         respond(socket, 200, "application/json", QJsonDocument(result).toJson(QJsonDocument::Compact));
         return;
     }
+    if (method == "POST" && path == "/api/logout") {
+        sessions.remove(key);
+        flushStates();
+        respond(socket, 200, "application/json", "{\"ok\":true}",
+                "Set-Cookie: ytphone=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/\r\n"); return;
+    }
+    QJsonParseError error;
+    const auto request = method == "POST" ? QJsonDocument::fromJson(body, &error).object() : QJsonObject();
+    if (method == "POST" && error.error != QJsonParseError::NoError) {
+        respond(socket, 400, "application/json", "{\"error\":\"Invalid request.\"}"); return;
+    }
+    QPointer<QTcpSocket> client(socket);
+    chatRequest(method, target, request, key, [this, client](int status, QJsonObject result) {
+        if (client) respond(client, status, "application/json", QJsonDocument(result).toJson(QJsonDocument::Compact));
+    });
+}
+
+void PhoneServer::chatRequest(QByteArray method, QUrl target, const QJsonObject &request,
+                              const QByteArray &key, ChatReply done) {
+    auto session = sessions.find(key);
+    if (!pane || session == sessions.end() || session->expires <= QDateTime::currentSecsSinceEpoch()) {
+        done(401, {{"error", "Pair again on your PC."}}); return;
+    }
+    const auto path = target.path();
     if (method == "GET" && (path == "/api/thread" || path == "/api/user-history")) {
         const QUrlQuery query(target);
         auto *source = allowedSource(query.queryItemValue("source", QUrl::FullyDecoded));
@@ -407,7 +434,7 @@ void PhoneServer::handle(QTcpSocket *socket, QByteArray method, QUrl target,
         const auto seq = query.queryItemValue("seq").toLongLong(&ok);
         const auto anchor = ok ? findMessage(seq, source) : Message();
         if (!source || anchor.id.isEmpty()) {
-            respond(socket, 400, "application/json", "{\"error\":\"Message is no longer available.\"}"); return;
+            done(400, {{"error", "Message is no longer available."}}); return;
         }
         Message selected = anchor;
         QString mentionedName;
@@ -415,7 +442,7 @@ void PhoneServer::handle(QTcpSocket *socket, QByteArray method, QUrl target,
             bool mentionOk = false;
             const int index = query.queryItemValue("mention").toInt(&mentionOk);
             if (!mentionOk || index < 0 || index >= messageMentions(anchor).size()) {
-                respond(socket, 400, "application/json", "{\"error\":\"Invalid mention.\"}"); return;
+                done(400, {{"error", "Invalid mention."}}); return;
             }
             selected = resolveMention(anchor, source, index, &mentionedName);
         }
@@ -423,7 +450,7 @@ void PhoneServer::handle(QTcpSocket *socket, QByteArray method, QUrl target,
         QString displayName = selected.name.isEmpty() ? mentionedName : selected.name;
         if (path == "/api/thread") {
             if (selected.reply.isEmpty()) {
-                respond(socket, 400, "application/json", "{\"error\":\"No reply thread.\"}"); return;
+                done(400, {{"error", "No reply thread."}}); return;
             }
             QString root;
             history = collectThread(source->history, selected, &root);
@@ -451,9 +478,9 @@ void PhoneServer::handle(QTcpSocket *socket, QByteArray method, QUrl target,
         const bool canModerateUser = !selected.uid.isEmpty() && !roles(selected).contains("owner") &&
             selected.uid != source->room() && hub->hasModerationRole(source) &&
             (source->platform != "kick" || hub->accounts->kickAllows({"moderation:ban"}));
-        respond(socket, 200, "application/json", QJsonDocument(QJsonObject{{"name", displayName},
+        done(200, {{"name", displayName},
                 {"channel", source->name()}, {"messages", rows}, {"canModerateUser", canModerateUser},
-                {"canUnban", canModerateUser && source->platform != "youtube"}}).toJson(QJsonDocument::Compact));
+                {"canUnban", canModerateUser && source->platform != "youtube"}});
         return;
     }
     if (method == "GET" && path == "/api/categories") {
@@ -461,18 +488,18 @@ void PhoneServer::handle(QTcpSocket *socket, QByteArray method, QUrl target,
         auto *source = allowedSource(query.queryItemValue("source", QUrl::FullyDecoded));
         const auto term = query.queryItemValue("q", QUrl::FullyDecoded).trimmed();
         if (!source || !hub->canEditChannel(source) || source->platform == "youtube" || term.size() < 2 || term.size() > 80) {
-            respond(socket, 403, "application/json", "{\"error\":\"Channel editing is unavailable.\"}"); return;
+            done(403, {{"error", "Channel editing is unavailable."}}); return;
         }
-        QPointer<PhoneServer> self(this); QPointer<QTcpSocket> client(socket); QPointer<Source> safeSource(source);
-        auto done = [self, client, safeSource, key](QJsonObject data, QString error) {
-            if (!self || !client) return;
+        QPointer<PhoneServer> self(this); QPointer<Source> safeSource(source);
+        auto found = [self, done, safeSource, key](QJsonObject data, QString error) {
+            if (!self) return;
             if (!safeSource || self->allowedSource(safeSource->key) != safeSource ||
                 !self->hub->canEditChannel(safeSource) || !self->sessions.contains(key) ||
                 self->sessions.value(key).expires <= QDateTime::currentSecsSinceEpoch()) {
-                self->respond(client, 403, "application/json", "{\"error\":\"Channel editing is unavailable.\"}"); return;
+                done(403, {{"error", "Channel editing is unavailable."}}); return;
             }
             if (!error.isEmpty()) {
-                self->respond(client, 400, "application/json", QJsonDocument(QJsonObject{{"error", error.left(500)}}).toJson(QJsonDocument::Compact)); return;
+                done(400, {{"error", error.left(500)}}); return;
             }
             QJsonArray categories;
             for (const auto &item : data["data"].toArray()) {
@@ -482,17 +509,17 @@ void PhoneServer::handle(QTcpSocket *socket, QByteArray method, QUrl target,
                     categories.append(QJsonObject{{"id", id}, {"name", name.left(120)}});
                 if (categories.size() >= 25) break;
             }
-            self->respond(client, 200, "application/json", QJsonDocument(QJsonObject{{"categories", categories}}).toJson(QJsonDocument::Compact));
+            done(200, {{"categories", categories}});
         };
         if (source->platform == "kick") {
             const auto encoded = Network::query("https://api.kick.com/public/v1/categories", {{"q", term}}).query(QUrl::FullyEncoded);
-            hub->accounts->kickApi("categories?" + encoded, done);
-        } else hub->accounts->helix("search/categories", done, "GET", {{"query", term}, {"first", "20"}});
+            hub->accounts->kickApi("categories?" + encoded, found);
+        } else hub->accounts->helix("search/categories", found, "GET", {{"query", term}, {"first", "20"}});
         return;
     }
     if (method == "GET" && path == "/api/emotes") {
         auto *source = allowedSource(QUrlQuery(target).queryItemValue("source", QUrl::FullyDecoded));
-        if (!source) { respond(socket, 400, "application/json", "{\"error\":\"Invalid channel.\"}"); return; }
+        if (!source) { done(400, {{"error", "Invalid channel."}}); return; }
         QJsonArray emotes;
         const auto catalog = pane && pane->view ? pane->view->emoteCatalog(source) : source->emotes;
         QStringList names = catalog.keys(); names.sort(Qt::CaseInsensitive);
@@ -503,56 +530,75 @@ void PhoneServer::handle(QTcpSocket *socket, QByteArray method, QUrl target,
             if (!url.isEmpty()) emotes.append(QJsonObject{{"name", name}, {"url", url}});
             if (emotes.size() >= 500) break;
         }
-        respond(socket, 200, "application/json",
-                QJsonDocument(QJsonObject{{"emotes", emotes}}).toJson(QJsonDocument::Compact));
+        done(200, {{"emotes", emotes}});
         return;
     }
-    if (method == "POST" && path == "/api/logout") {
-        sessions.remove(key);
-        flushStates();
-        respond(socket, 200, "application/json", "{\"ok\":true}",
-                "Set-Cookie: ytphone=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/\r\n"); return;
+    if (method == "GET" && path == "/api/completion") {
+        const QUrlQuery query(target);
+        auto *source = allowedSource(query.queryItemValue("source", QUrl::FullyDecoded));
+        const auto prefix = query.queryItemValue("prefix", QUrl::FullyDecoded);
+        if (!source || source->isVod || prefix.isEmpty() || prefix.size() > 100) {
+            done(400, {{"error", "Invalid channel."}}); return;
+        }
+        QStringList matches;
+        const auto add = [&](const QString &value) {
+            if (value.startsWith(prefix, Qt::CaseInsensitive) && !matches.contains(value, Qt::CaseInsensitive))
+                matches << value;
+        };
+        if (prefix.startsWith('/')) {
+            for (const auto &name : chatCommandNames(source->platform)) add(name);
+        } else if (prefix.startsWith('@')) {
+            for (auto it = source->history.crbegin(); it != source->history.crend() && matches.size() < 32; ++it) {
+                if (it->system) continue;
+                const auto name = stripAt(it->login.isEmpty() ? it->name : it->login);
+                if (!name.isEmpty()) add('@' + name);
+            }
+        } else {
+            const auto catalog = pane->view->emoteCatalog(source);
+            const bool showExplicit = hub->cfg->data["show_explicit_7tv"].toBool(true);
+            for (auto it = catalog.cbegin(); it != catalog.cend(); ++it) {
+                if (showExplicit || !it.value().explicit7tv) add(it.key());
+            }
+        }
+        matches.sort(Qt::CaseInsensitive);
+        done(200, {{"matches", QJsonArray::fromStringList(matches.mid(0, 32))}});
+        return;
     }
     if (method == "POST" && path == "/api/channel") {
-        if (session->sending) { respond(socket, 429, "application/json", "{\"error\":\"Please wait.\"}"); return; }
-        QJsonParseError parseError;
-        const auto request = QJsonDocument::fromJson(body, &parseError).object();
+        if (session->sending) { done(429, {{"error", "Please wait."}}); return; }
         auto *source = allowedSource(str(request["source"]));
         const auto title = str(request["title"]).trimmed(), category = str(request["categoryId"]);
-        if (parseError.error != QJsonParseError::NoError || !source || !hub->canEditChannel(source) ||
+        if (!source || !hub->canEditChannel(source) ||
             (source->platform == "youtube" && (!category.isEmpty() || title.isEmpty() || title.size() > 100 || title.contains('<') || title.contains('>'))) ||
             (source->platform == "twitch" && (title.isEmpty() || title.size() > 140)) ||
             (source->platform == "kick" && (title.size() > 200 || (title.isEmpty() && category.isEmpty()))) ||
             (!category.isEmpty() && !QRegularExpression("^[0-9]{1,20}$").match(category).hasMatch())) {
-            respond(socket, 403, "application/json", "{\"error\":\"Channel editing is unavailable.\"}"); return;
+            done(403, {{"error", "Channel editing is unavailable."}}); return;
         }
         if (source->platform == "twitch" && !hub->accounts->twitchAllows({"channel:manage:broadcast"})) {
-            respond(socket, 403, "application/json", "{\"error\":\"Enable the required permissions on the computer.\"}"); return;
+            done(403, {{"error", "Enable the required permissions on the computer."}}); return;
         }
         session->sending = true;
         const auto requestId = ++session->request;
-        QPointer<PhoneServer> self(this); QPointer<QTcpSocket> client(socket); QPointer<Source> safeSource(source);
+        QPointer<PhoneServer> self(this); QPointer<Source> safeSource(source);
         QTimer::singleShot(45000, this, [self, key, requestId] {
             if (self && self->sessions.contains(key) && self->sessions[key].request == requestId)
                 self->sessions[key].sending = false;
         });
-        hub->editChannel(source, title, category, [self, client, safeSource, key, requestId](QJsonObject, QString error) {
+        hub->editChannel(source, title, category, [self, done, safeSource, key, requestId](QJsonObject, QString error) {
             if (!self) return;
             if (self->sessions.contains(key) && self->sessions[key].request == requestId) self->sessions[key].sending = false;
             if (safeSource && error.isEmpty()) safeSource->refreshHeader();
-            if (!client) return;
             const auto result = error.isEmpty() ? QJsonObject{{"ok", true}} : QJsonObject{{"error", error.left(500)}};
-            self->respond(client, error.isEmpty() ? 200 : 400, "application/json", QJsonDocument(result).toJson(QJsonDocument::Compact));
+            done(error.isEmpty() ? 200 : 400, result);
         });
         return;
     }
     if (method == "POST" && (path == "/api/send" || path == "/api/moderate")) {
-        if (session->sending) { respond(socket, 429, "application/json", "{\"error\":\"Please wait.\"}"); return; }
-        QJsonParseError parseError;
-        const auto request = QJsonDocument::fromJson(body, &parseError).object();
+        if (session->sending) { done(429, {{"error", "Please wait."}}); return; }
         auto *source = allowedSource(str(request["source"]));
-        if (parseError.error != QJsonParseError::NoError || !source) {
-            respond(socket, 400, "application/json", "{\"error\":\"Invalid channel.\"}"); return;
+        if (!source) {
+            done(400, {{"error", "Invalid channel."}}); return;
         }
         const auto seq = qint64(request["seq"].toDouble());
         auto message = findMessage(seq, source);
@@ -560,23 +606,21 @@ void PhoneServer::handle(QTcpSocket *socket, QByteArray method, QUrl target,
             const auto text = str(request["text"]).trimmed();
             if (text.isEmpty() || text.size() > 2000 || (seq && (message.id.isEmpty() || message.deleted ||
                 (source->platform != "twitch" && source->platform != "kick")))) {
-                respond(socket, 400, "application/json", "{\"error\":\"Invalid message or reply.\"}"); return;
+                done(400, {{"error", "Invalid message or reply."}}); return;
             }
             session->sending = true;
             const auto requestId = ++session->request;
-            QPointer<PhoneServer> self(this); QPointer<QTcpSocket> client(socket);
+            QPointer<PhoneServer> self(this);
             QTimer::singleShot(45000, this, [self, key, requestId] {
                 if (self && self->sessions.contains(key) && self->sessions[key].request == requestId)
                     self->sessions[key].sending = false;
             });
-            hub->send(source, text, message, [self, client, key, requestId](QJsonObject, QString error) {
+            hub->send(source, text, message, [self, done, key, requestId](QJsonObject, QString error) {
                 if (!self) return;
                 if (self->sessions.contains(key) && self->sessions[key].request == requestId)
                     self->sessions[key].sending = false;
-                if (!client) return;
                 const auto result = error.isEmpty() ? QJsonObject{{"ok", true}} : QJsonObject{{"error", error.left(500)}};
-                self->respond(client, error.isEmpty() ? 200 : 400, "application/json",
-                              QJsonDocument(result).toJson(QJsonDocument::Compact));
+                done(error.isEmpty() ? 200 : 400, result);
             });
             return;
         }
@@ -591,29 +635,27 @@ void PhoneServer::handle(QTcpSocket *socket, QByteArray method, QUrl target,
             !QStringList{"delete", "timeout", "ban", "unban"}.contains(action) ||
             (action == "unban" && source->platform == "youtube") ||
             (action == "timeout" && !QList<int>{60, 600, 3600}.contains(duration))) {
-            respond(socket, 403, "application/json", "{\"error\":\"Moderation is unavailable.\"}"); return;
+            done(403, {{"error", "Moderation is unavailable."}}); return;
         }
         if (source->platform == "twitch" && !hub->accounts->twitchAllows({"user:read:moderated_channels", action == "delete" ? "moderator:manage:chat_messages" : "moderator:manage:banned_users"})) {
-            respond(socket, 403, "application/json", "{\"error\":\"Enable the required permissions on the computer.\"}"); return;
+            done(403, {{"error", "Enable the required permissions on the computer."}}); return;
         }
         session->sending = true;
         const auto requestId = ++session->request;
-        QPointer<PhoneServer> self(this); QPointer<QTcpSocket> client(socket);
+        QPointer<PhoneServer> self(this);
         QTimer::singleShot(45000, this, [self, key, requestId] {
             if (self && self->sessions.contains(key) && self->sessions[key].request == requestId)
                 self->sessions[key].sending = false;
         });
-        hub->moderate(source, message, action, duration, [self, client, key, requestId](QJsonObject, QString error) {
+        hub->moderate(source, message, action, duration, [self, done, key, requestId](QJsonObject, QString error) {
             if (!self) return;
             if (self->sessions.contains(key) && self->sessions[key].request == requestId)
                 self->sessions[key].sending = false;
-            if (!client) return;
             const auto result = error.isEmpty() ? QJsonObject{{"ok", true}} : QJsonObject{{"error", error.left(500)}};
-            self->respond(client, error.isEmpty() ? 200 : 400, "application/json",
-                          QJsonDocument(result).toJson(QJsonDocument::Compact));
+            done(error.isEmpty() ? 200 : 400, result);
         });
         return;
     }
-    respond(socket, 404, "text/plain", "Not found");
+    done(404, {{"error", "Not found"}});
 }
 }

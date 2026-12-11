@@ -10,9 +10,9 @@ const assert = require('assert');
     await page.route('https://phone.test/**', async route => {
       const path = new URL(route.request().url()).pathname;
       if (path === '/' || path === '/phone.js' || path === '/phone.css') {
-        const file = path === '/' ? 'index.html' : path.slice(1);
+        const file = path === '/' ? 'chat.html' : path.slice(1);
         const type = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html';
-        await route.fulfill({status:200, contentType:type, body:fs.readFileSync('assets/phone/' + file)});
+        await route.fulfill({status:200, contentType:type, body:fs.readFileSync('browser-extension/' + file)});
       } else if (path === '/api/config') await route.fulfill({status:200, contentType:'application/json', body:'{"language":"en"}'});
       else await route.fulfill({status:401, contentType:'application/json', body:'{}'});
     });

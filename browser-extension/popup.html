@@ -2,5 +2,15 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>YT-Chatterino</title><link rel="stylesheet" href="popup.css"></head>
 <body><h1>YT-Chatterino</h1><p id="intro">Open a live stream or VOD, then select its chat with + in YT-Chatterino.</p>
-<p id="status" role="status">Waiting for a stream</p><p id="privacy" class="privacy">Supported channel and video addresses, VOD playback state and visible Twitch chat banners are sent only to the app on this computer. Regular chat messages and credentials are not collected.</p>
+<p id="status" role="status">Waiting for a stream</p>
+<label class="toggle"><input id="replace-chat" type="checkbox"> <span id="replace-label">Replace live chat with YT-Chatterino</span></label>
+<form id="pair-browser" hidden>
+  <p id="pair-help">In the desktop app, open Browser extension setup and choose Pair browser chat. Paste the code here. Keep the desktop app open.</p>
+  <label for="browser-code" id="code-label">Pairing code</label>
+  <input id="browser-code" type="password" required pattern="[0-9a-f]{64}" maxlength="64" autocomplete="off" spellcheck="false">
+  <button type="submit" id="save-code">Save pairing code</button>
+  <button type="button" id="forget-code" class="secondary" hidden>Forget code</button>
+  <p id="pair-status" role="status"></p>
+</form>
+<p id="privacy" class="privacy">Stream addresses, playback state, and engagement panels stay on this computer. In replacement mode the paired app supplies chat and handles actions using its connected accounts.</p>
 <script src="popup.js"></script></body></html>

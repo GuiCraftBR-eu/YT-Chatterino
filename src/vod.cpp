@@ -495,16 +495,19 @@ Source *Hub::vodSource(const QUrl &url) {
 }
 
 VodBridge::VodBridge(Hub *h, QObject *parent, quint16 port, bool listen)
-    : QObject(parent), hub(h), server("YT-Chatterino VOD Sync", QWebSocketServer::NonSecureMode, this) {
+    : QObject(parent), hub(h), server("YT-Chatterino VOD Sync", QWebSocketServer::NonSecureMode, this),
+      supportsBrowserChat(port != 37368) {
     server.setMaxPendingConnections(8);
     connect(&server, &QWebSocketServer::originAuthenticationRequired, this, [](QWebSocketCorsAuthenticator *auth) {
         auth->setAllowed(allowedOrigin(auth->origin()));
     });
     connect(&server, &QWebSocketServer::newConnection, this, &VodBridge::acceptConnection);
+    connect(this, &VodBridge::browserChatSourcesChanged, this, &VodBridge::syncBrowserChatReaders);
     if (listen) server.listen(QHostAddress::LocalHost, port);
 }
 
 VodBridge::~VodBridge() {
+    closeBrowserChats();
     server.close();
     // Disconnect before member hashes are destroyed; sockets can emit
     // disconnected while QWebSocketServer and QObject children are torn down.
@@ -586,6 +589,7 @@ QJsonObject VodBridge::identifyLive(const QUrl &url) {
 }
 
 void VodBridge::removeLivePlayer(const QString &player) {
+    closeBrowserChat(player);
     const auto pending = pollRequests.keys();
     for (const auto &request : pending)
         if (pollRequests.value(request).player == player) finishPollRequest(request, "uncertain");
@@ -919,11 +923,16 @@ void VodBridge::acceptConnection() {
             if (!clients.contains(socket)) {
                 const QString id = str(data["client"]);
                 if (str(data["type"]) != "hello" || QUuid(id).isNull() || clients.values().contains(id)) { socket->close(); return; }
-                clients.insert(socket, id); socket->sendTextMessage(QStringLiteral("{\"type\":\"ready\"}")); return;
+                clients.insert(socket, id);
+                socket->sendTextMessage(supportsBrowserChat
+                    ? QStringLiteral("{\"type\":\"ready\",\"browserChat\":true}")
+                    : QStringLiteral("{\"type\":\"ready\"}"));
+                return;
             }
             const auto client = clients.value(socket), type = str(data["type"]);
             if (type == "state") processState(client, data);
             else if (type == "live-state") processLiveState(client, data);
+            else if (type == "browser-chat" && supportsBrowserChat) handleBrowserChat(socket, client, data);
             else if (type == "poll-result") {
                 const auto request = str(data["request"]), status = str(data["status"]);
                 const auto pending = pollRequests.value(request);

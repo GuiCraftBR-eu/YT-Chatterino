@@ -13,6 +13,12 @@ class PhoneServer : public QObject {
     QString address() const;
     QString pairingCode() const;
     void renewPairingCode();
+    using ChatReply = std::function<void(int, QJsonObject)>;
+    void chatRequest(QByteArray method, QUrl target, const QJsonObject &request,
+                     const QByteArray &key, ChatReply done);
+    QJsonObject state(qint64 after, quint32 clientRevision) const;
+    QJsonObject renderMessage(const Message &message) const;
+    Source *allowedSource(const QString &key) const;
     Hub *hub;
     QPointer<Pane> pane;
     QTcpServer listener;
@@ -39,9 +45,6 @@ class PhoneServer : public QObject {
                 QMap<QByteArray, QByteArray> headers, QByteArray body);
     void respond(QTcpSocket *socket, int status, QByteArray contentType, QByteArray body,
                  QByteArray extraHeaders = {});
-    QJsonObject state(qint64 after, quint32 clientRevision) const;
-    QJsonObject renderMessage(const Message &message) const;
-    Source *allowedSource(const QString &key) const;
     Message findMessage(qint64 seq, Source *source) const;
     QJsonArray messageMentions(const Message &message) const;
     Message resolveMention(const Message &message, Source *source, int index, QString *name = nullptr) const;

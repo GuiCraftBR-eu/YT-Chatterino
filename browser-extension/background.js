@@ -7,6 +7,84 @@ const pendingVotes = new Set();
 const pendingPolls = new Set();
 const client = crypto.randomUUID();
 const endpoints = [37367, 37368].map(port => ({port, socket:null, retry:null, ready:false}));
+const desktop = endpoints[0];
+const browserChats = new Map();
+const pausedBrowserChats = new Map();
+let browserChatSettings = {}, pairingFailed = false;
+const browserSettingsLoaded = api.storage.local.get(["replaceLiveChat", "browserChatCode"])
+  .then(settings => { browserChatSettings = settings; }).catch(() => {});
+
+function closeBrowserChat(tab) {
+  const chat = browserChats.get(tab);
+  if (!chat) return;
+  browserChats.delete(tab);
+  if (chat.port) chat.port.disconnect();
+  sendTo(desktop, {type:"browser-chat", op:"close", tab, session:chat.session, request:0});
+}
+api.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  for (const key of ["replaceLiveChat", "browserChatCode"]) {
+    if (!changes[key]) continue;
+    browserChatSettings[key] = changes[key].newValue;
+    pairingFailed = false;
+    pausedBrowserChats.clear();
+    for (const tab of browserChats.keys()) closeBrowserChat(tab);
+  }
+});
+
+api.runtime.onConnect.addListener(port => {
+  const tab = port.sender?.tab?.id, chat = browserChats.get(tab);
+  if (!chat || chat.port || port.name !== "live-chat:" + chat.session ||
+      !Number.isInteger(port.sender.frameId) || port.sender.frameId <= 0 ||
+      port.sender.url?.split("#")[0] !== api.runtime.getURL("chat.html") ||
+      (port.sender.tab.url && liveUrl(port.sender.tab.url) !== chat.url) ||
+      liveStates.get(tab)?.url !== chat.url || !desktop.ready || !desktop.browserChat) {
+    port.disconnect(); return;
+  }
+  chat.port = port;
+  sendTo(desktop, {type:"browser-chat", op:"open", tab, session:chat.session, request:0,
+    url:chat.url, code:browserChatSettings.browserChatCode});
+  port.onDisconnect.addListener(() => { if (browserChats.get(tab) === chat) closeBrowserChat(tab); });
+  port.onMessage.addListener(message => {
+    if (message?.type === "website-chat" && browserChats.get(tab) === chat) {
+      pausedBrowserChats.set(tab, chat.url);
+      api.tabs.sendMessage(tab, {type:"browser-chat-restore"}, {frameId:0}).catch(() => {});
+      closeBrowserChat(tab);
+      return;
+    }
+    if (!chat.opened || browserChats.get(tab) !== chat || liveStates.get(tab)?.url !== chat.url ||
+        !Number.isSafeInteger(message?.request) || message.request <= 0 || message.request > 2147483647 ||
+        !["GET","POST"].includes(message.method) || typeof message.path !== "string" || message.path.length > 1024 ||
+        !message.path.startsWith("/api/")) return;
+    const payload = {type:"browser-chat", op:"request", tab, session:chat.session, url:chat.url,
+      request:message.request, method:message.method, path:message.path, body:message.body};
+    if (JSON.stringify(payload).length > 8000 || chat.pending.size >= 8 || chat.pending.has(message.request)) return;
+    chat.pending.set(message.request, {path:message.path, at:Date.now()});
+    sendTo(desktop, payload);
+  });
+});
+
+function browserChatResponse(data) {
+  const chat = browserChats.get(data.tab);
+  if (!chat?.port || chat.session !== data.session) return;
+  if (data.request === 0) {
+    chat.opened = data.status === 200;
+    if (data.status === 401) pairingFailed = true;
+    chat.port.postMessage({type:"open", status:data.status, body:data.body});
+    if (!chat.opened) closeBrowserChat(data.tab);
+    return;
+  }
+  const pending = chat.pending.get(data.request);
+  if (!pending) return;
+  chat.pending.delete(data.request);
+  if (data.status === 401) pairingFailed = true;
+  if (pending.path.startsWith("/api/state?") && data.status === 200) {
+    chat.visible = data.body?.live === true;
+    chat.updated = Date.now();
+  }
+  chat.port.postMessage({type:"reply", request:data.request, status:data.status, body:data.body});
+  if (data.status === 401) closeBrowserChat(data.tab);
+}
 function status() {
   if (endpoints.some(endpoint => endpoint.ready)) return "Connected";
   if (!states.size && !liveStates.size) return "Waiting for a stream";
@@ -90,6 +168,9 @@ function connectEndpoint(endpoint) {
   ws.onmessage = event => {
     let data; try { data = JSON.parse(event.data); } catch (_) { return; }
     if (endpoint.socket !== ws) return;
+    if (data.type === "browser-chat-result" && endpoint === desktop) {
+      browserChatResponse(data); return;
+    }
     if (data.type === "sync-request" && endpoint.ready) {
       for (const state of states.values()) sendTo(endpoint, {...state, seek:false});
       for (const state of liveStates.values()) sendTo(endpoint, state);
@@ -199,6 +280,8 @@ function connectEndpoint(endpoint) {
     }
     if (data.type !== "ready") return;
     endpoint.ready = true;
+    endpoint.browserChat = data.browserChat === true;
+    if (endpoint === desktop) pairingFailed = false;
     for (const state of states.values()) sendTo(endpoint, {...state, seek:true});
     for (const state of liveStates.values()) sendTo(endpoint, state);
   };
@@ -206,6 +289,7 @@ function connectEndpoint(endpoint) {
   ws.onclose = () => {
     if (endpoint.socket !== ws) return;
     endpoint.socket = null; endpoint.ready = false;
+    if (endpoint === desktop) for (const tab of browserChats.keys()) closeBrowserChat(tab);
     if (states.size || liveStates.size) endpoint.retry = setTimeout(() => {
       endpoint.retry = null; connectEndpoint(endpoint);
     }, 3000);
@@ -219,6 +303,8 @@ function disconnectAll() {
   }
 }
 function closeTab(tab) {
+  closeBrowserChat(tab);
+  pausedBrowserChats.delete(tab);
   youtubeFrames.delete(tab);
   const hadVod = states.delete(tab), hadLive = liveStates.delete(tab);
   if (!hadVod && !hadLive) return;
@@ -229,7 +315,9 @@ function closeTab(tab) {
 }
 api.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === "vod-status" && sender.url === api.runtime.getURL("popup.html")) {
-    respond({status:status(), count:new Set([...states.keys(), ...liveStates.keys()]).size}); return;
+    respond({status:status(), count:new Set([...states.keys(), ...liveStates.keys()]).size,
+      replacementReady:desktop.ready && desktop.browserChat, pairingFailed,
+      replaced:[...browserChats.values()].some(chat => chat.visible)}); return;
   }
   if (!sender.tab || !Number.isInteger(sender.tab.id)) return;
   const tab = sender.tab.id;
@@ -253,9 +341,33 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     const updated={...state,chat}; liveStates.set(tab,updated); send(updated); return;
   }
   if (sender.frameId !== 0) return;
+  if (message.type === "browser-chat-probe") {
+    browserSettingsLoaded.then(() => {
+      const url = liveUrl(message.url);
+      const sameOrigin = url && new URL(sender.url).origin === new URL(message.url).origin;
+      if (!sameOrigin || pausedBrowserChats.get(tab) === url ||
+          (sender.tab.url && liveUrl(sender.tab.url) !== url) || liveStates.get(tab)?.url !== url ||
+          !desktop.ready || !desktop.browserChat || pairingFailed ||
+          !browserChatSettings.replaceLiveChat || !browserChatSettings.browserChatCode) {
+        closeBrowserChat(tab); respond({}); return;
+      }
+      let chat = browserChats.get(tab);
+      const now = Date.now();
+      if (chat && (chat.url !== url || [...chat.pending.values()].some(request => now - request.at > 55000) ||
+          (chat.port && !chat.opened && now - chat.started > 10000))) {
+        closeBrowserChat(tab); chat = null;
+      }
+      if (!chat) {
+        chat = {session:crypto.randomUUID(), url, visible:false, started:now, pending:new Map()};
+        browserChats.set(tab, chat);
+      }
+      respond({session:chat.session, visible:chat.visible && now - chat.updated < 5000});
+    }).catch(() => respond({}));
+    return true;
+  }
   if (message.type === "vod-close") { closeTab(tab); return; }
   if (message.type === "vod-end" || message.type === "live-end") {
-    if (message.type === "live-end") youtubeFrames.delete(tab);
+    if (message.type === "live-end") { youtubeFrames.delete(tab); closeBrowserChat(tab); }
     const map = message.type === "vod-end" ? states : liveStates;
     if (map.delete(tab)) send({type:message.type === "vod-end" ? "vod-closed" : "live-closed", tab});
     if (!states.size && !liveStates.size) disconnectAll();
@@ -268,6 +380,10 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     // refer to the page on which the script was originally injected.
     const url=pageOrigin === currentOrigin ? liveUrl(message.url) : "";
     if (!url) return;
+    if (liveStates.get(tab)?.url !== url) {
+      pausedBrowserChats.delete(tab);
+      closeBrowserChat(tab);
+    }
     const name=typeof message.name === "string" ? message.name.trim().slice(0,100) : "";
     const state={type:"live-state",tab,url,live:message.live === true && !!name,name};
     if ((url.startsWith("https://www.twitch.tv/") || url.startsWith("https://kick.com/")) && message.chat && typeof message.chat === "object") {

@@ -3,6 +3,7 @@
 #include <QtWebSockets/QWebSocketServer>
 
 namespace yc {
+class BrowserChat;
 // Replay traffic uses the providers' public web interfaces, never account credentials.
 class VodReplay : public QObject {
     Q_OBJECT
@@ -49,11 +50,19 @@ class VodBridge : public QObject {
     ~VodBridge() override;
     Hub *hub;
     QWebSocketServer server;
+    const bool supportsBrowserChat;
     QHash<QWebSocket *, QString> clients;
     QHash<QString, QString> players, owners;
     QHash<QString, QUrl> livePlayers;
     QHash<QString, QJsonObject> liveItems, liveCache;
     QHash<QString, QJsonObject> browserPanels;
+    QHash<QString, BrowserChat *> browserChats;
+    QString browserChatPairingCode();
+    void closeBrowserChats();
+    void closeBrowserChat(const QString &player);
+    QSet<QString> browserChatSources() const;
+    void syncBrowserChatReaders();
+    void handleBrowserChat(QWebSocket *socket, const QString &client, const QJsonObject &data);
     struct PollRequest { QPointer<QWebSocket> socket; QString player; JsonCallback done; };
     QHash<QString, PollRequest> pollRequests;
     quint64 browserPanelSequence = 0;
@@ -83,5 +92,6 @@ class VodBridge : public QObject {
   signals:
     void discovered(yc::Source *source);
     void liveStreamsChanged();
+    void browserChatSourcesChanged();
 };
 } // namespace yc

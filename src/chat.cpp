@@ -1754,8 +1754,12 @@ TwitchConnection::TwitchConnection(Hub *h) : QObject(h), hub(h) {
     connect(&socket, &QSslSocket::encrypted, this, [this] {
         registered = false;
         socket.write("CAP REQ :twitch.tv/tags twitch.tv/commands twitch.tv/membership\r\n");
-        socket.write("PASS oauth:" + str(hub->accounts->twitch["access_token"]).toUtf8() + "\r\n");
-        socket.write("NICK " + str(hub->accounts->twitch["login"]).toUtf8() + "\r\n");
+        if (anonymousLogin.isEmpty()) {
+            socket.write("PASS oauth:" + str(hub->accounts->twitch["access_token"]).toUtf8() + "\r\n");
+            socket.write("NICK " + str(hub->accounts->twitch["login"]).toUtf8() + "\r\n");
+        } else {
+            socket.write("NICK " + anonymousLogin + "\r\n");
+        }
         heartbeat.start();
     });
     connect(&socket, &QSslSocket::readyRead, this, [this] {
@@ -1828,7 +1832,7 @@ TwitchConnection::TwitchConnection(Hub *h) : QObject(h), hub(h) {
 void TwitchConnection::join(Source *s) {
     if (channels.value(s->id) == s) return;
     channels[s->id] = s;
-    if (registered) {
+    if (registered && (anonymousLogin.isEmpty() || browserLogins.contains(s->id))) {
         socket.write("JOIN #" + s->id.toUtf8() + "\r\n");
     } else {
         connectServer();
@@ -1838,9 +1842,30 @@ void TwitchConnection::join(Source *s) {
 void TwitchConnection::part(Source *s) {
     channels.remove(s->id);
     s->twitchJoined = false;
-    if (registered) {
+    if (registered && (anonymousLogin.isEmpty() || browserLogins.contains(s->id))) {
         socket.write("PART #" + s->id.toUtf8() + "\r\n");
     }
+}
+
+void TwitchConnection::setBrowserLogins(QSet<QString> logins) {
+    if (browserLogins == logins) return;
+    const auto previous = std::exchange(browserLogins, std::move(logins));
+    if (!anonymousLogin.isEmpty() && browserLogins.isEmpty()) {
+        reconnect();
+        return;
+    }
+    if (anonymousLogin.isEmpty() || !registered) {
+        connectServer();
+        return;
+    }
+    for (const auto &login : previous - browserLogins) {
+        if (auto source = channels.value(login)) {
+            socket.write("PART #" + login.toUtf8() + "\r\n");
+            source->twitchJoined = false;
+        }
+    }
+    for (const auto &login : browserLogins - previous)
+        if (channels.contains(login)) socket.write("JOIN #" + login.toUtf8() + "\r\n");
 }
 
 void TwitchConnection::connectServer() {
@@ -1850,6 +1875,14 @@ void TwitchConnection::connectServer() {
     }
     connecting = true;
     retry.stop();
+    anonymousLogin.clear();
+    const bool wantsPublicChat = !browserLogins.isEmpty() && str(hub->accounts->twitch["access_token"]).isEmpty();
+    if (wantsPublicChat) {
+        anonymousLogin = "justinfan" + QByteArray::number(QRandomGenerator::global()->bounded(100000000));
+        connectionIdentity = twitchConnectionIdentity(hub->accounts);
+        socket.connectToHostEncrypted("irc.chat.twitch.tv", 6697);
+        return;
+    }
     const auto attempt = ++connectionAttempt;
     hub->accounts->twitchToken([this, attempt](QString token, QString error) {
         if (closing || attempt != connectionAttempt) {
@@ -1889,6 +1922,7 @@ void TwitchConnection::reconnect() {
     intentionalDisconnect = false;
     registered = connecting = false;
     connectionIdentity.clear();
+    anonymousLogin.clear();
     buffer.clear();
     heartbeat.stop();
     connectServer();
@@ -1919,7 +1953,7 @@ void TwitchConnection::line(const QString &raw) {
         connecting = false;
         retry.stop();
         for (auto i = channels.begin(); i != channels.end(); ++i) {
-            if (i.value()) {
+            if (i.value() && (anonymousLogin.isEmpty() || browserLogins.contains(i.key()))) {
                 socket.write("JOIN #" + i.key().toUtf8() + "\r\n");
             }
         }
@@ -1931,7 +1965,7 @@ void TwitchConnection::line(const QString &raw) {
         return;
     }
     auto source = channels.value(p.channel);
-    if (!source) {
+    if (!source || (!anonymousLogin.isEmpty() && !browserLogins.contains(p.channel))) {
         return;
     }
     if ((p.command == "PRIVMSG" || p.command == "USERNOTICE") && !p.message.text.isEmpty()) {
@@ -1943,6 +1977,10 @@ void TwitchConnection::line(const QString &raw) {
             source->connectionStatus("Connected to Twitch");
         }
     } else if (p.command == "ROOMSTATE") {
+        if (!anonymousLogin.isEmpty() && !source->twitchJoined) {
+            source->twitchJoined = true;
+            source->connectionStatus("Connected to Twitch");
+        }
         QJsonObject modes;
         const auto &tags = p.tags;
         if (tags.contains("subs-only")) modes["subscribers"] = str(tags["subs-only"]) == "1";
@@ -2265,6 +2303,13 @@ void Hub::youtubeChatId(Source *s, std::function<void(QString, QString)> done) {
                           done(id, e);
                       },
                       "GET", {{"part", "snippet,liveStreamingDetails"}, {"id", s->id}});
+}
+
+QStringList chatCommandNames(const QString &platform) {
+    QStringList commands{"/ban", "/timeout", "/mod", "/unmod"};
+    if (platform != "youtube") commands << "/unban" << "/vip" << "/unvip";
+    if (platform == "kick") commands << "/og" << "/unog";
+    return commands;
 }
 
 void Hub::send(Source *s, QString text, Message reply, JsonCallback done) {
@@ -3062,6 +3107,122 @@ void Hub::youtubeChannelByName(QString name, JsonCallback done) {
     }, "GET", {}, {}, 16 * 1024 * 1024);
 }
 
+// Bound speculative lookups: usernames can have many interchangeable characters.
+static QStringList similarNumberVariants(const QString &base) {
+    const auto alternatives = [](QChar c) -> QString {
+        switch (c.unicode()) {
+        case 'o': return "0"; case '0': return "o";
+        case 'i': case 'l': return "1"; case '1': return "il";
+        case 'z': return "2"; case '2': return "z";
+        case 'e': return "3"; case '3': return "e";
+        case 'a': return "4"; case '4': return "a";
+        case 's': return "5"; case '5': return "s";
+        case 'g': return "6"; case '6': return "g";
+        case 't': return "7"; case '7': return "t";
+        case 'b': return "8"; case '8': return "b";
+        default: return {};
+        }
+    };
+    QStringList result;
+    const auto add = [&](const QString &value) {
+        if (value != base && !result.contains(value) && result.size() < 28) result << value;
+    };
+    // Common multi-character substitutions should not be crowded out by single edits.
+    for (int mode = 0; mode < 4; ++mode) {
+        QString value = base;
+        for (auto &c : value) {
+            if (mode == 0 && c == 'o') c = '0';
+            else if (mode == 0 && c == 'i') c = '1';
+            else if (mode == 1 && (c == 'i' || c == 'l')) c = '1';
+            else if ((mode == 2 || mode == 3) && c.isDigit()) {
+                const auto choices = alternatives(c);
+                if (!choices.isEmpty()) c = mode == 3 ? choices.back() : choices.front();
+            }
+        }
+        add(value);
+    }
+    // Single edits in either direction, then a bounded set of two-edit combinations.
+    QStringList singles;
+    for (int pass = 0; pass < 2; ++pass) for (int i = 0; i < base.size(); ++i) {
+        const bool common = QStringLiteral("o0il1").contains(base[i]);
+        if (common != (pass == 0)) continue;
+        for (const auto replacement : alternatives(base[i])) {
+            auto value = base; value[i] = replacement; singles << value; add(value);
+        }
+    }
+    for (const auto &first : singles) {
+        for (int i = 0; i < base.size(); ++i) {
+            if (first[i] != base[i]) continue;
+            for (const auto replacement : alternatives(first[i])) {
+                auto value = first; value[i] = replacement; add(value);
+            }
+        }
+        if (result.size() >= 28) break;
+    }
+    return result;
+}
+
+QStringList similarChannelCandidates(QString name) {
+    name = name.toLower(); name.remove(QRegularExpression("[^a-z0-9_-]"));
+    const bool validName = name.size() >= 3 && name.size() <= 21;
+    if (!validName) return {};
+    QString base = name;
+    static const QStringList prefixes{"livesdo_", "livedo_", "livesde_", "livede_", "lives_", "live_",
+                                      "livesdo", "livedo", "livesde", "livede"};
+    for (const auto &prefix : prefixes) {
+        if (base.startsWith(prefix) && base.size() >= prefix.size() + 3) { base.remove(0, prefix.size()); break; }
+    }
+    for (const auto &suffix : QStringList{"_lives", "_live", "lives", "live"}) {
+        if (base.endsWith(suffix) && base.size() >= suffix.size() + 3) { base.chop(suffix.size()); break; }
+    }
+    while (base.endsWith('_') && base.size() > 3) base.chop(1);
+    QStringList candidates{name, base, base + "live", base + "lives", base + "_live", base + "_lives",
+                           "live_" + base, "lives_" + base, "livedo_" + base, "livesdo_" + base,
+                           "livede_" + base, "livesde_" + base, "live" + base, "lives" + base,
+                           "livedo" + base, "livesdo" + base};
+    candidates << name + "_" << base + "_" << base + "_live_" << "live_" + base + "_" << "livesdo_" + base + "_";
+    const auto numbered = similarNumberVariants(base);
+    for (const auto &variant : numbered) candidates << variant << variant + "_";
+    // Limit combinations with live prefixes so reconnection cannot expand exponentially.
+    for (int i = 0; i < qMin(8, int(numbered.size())); ++i) {
+        const auto &variant = numbered[i];
+        candidates << variant + "_live" << "live_" + variant << "livesdo_" + variant;
+    }
+    candidates.removeDuplicates();
+    return candidates;
+}
+
+void Hub::similarLive(const QString &platform, const QString &candidate, std::function<void(QJsonArray)> completed) {
+    if (platform == "twitch") {
+        const QJsonObject body{{"query", "query($login:String!){user(login:$login){login displayName stream{id title}}}"},
+                               {"variables", QJsonObject{{"login", candidate}}}};
+        net->json(QUrl("https://gql.twitch.tv/gql"), [completed](QJsonObject data, QString error) {
+            QJsonArray result;
+            const auto user = at(data, {"data", "user"}).toObject();
+            const auto stream = user["stream"].toObject();
+            const auto login = twitchLogin("@" + str(user["login"]));
+            if (error.isEmpty() && !stream.isEmpty() && !login.isEmpty())
+                result.append(QJsonObject{{"id", login}, {"title", stream["title"]}});
+            completed(result);
+        }, "POST", body, {{"Client-ID", "kd1unb4b3q4t58fwlpcbzcbnm76a8fp"}, {"Origin", "https://www.twitch.tv"}});
+    } else if (platform == "kick") {
+        net->json(QUrl("https://kick.com/api/v2/channels/" + candidate), [completed, candidate](QJsonObject data, QString error) {
+            QJsonArray result; const auto live = data["livestream"].toObject();
+            if (error.isEmpty() && !live.isEmpty() && !kickLogin("kick:" + candidate).isEmpty())
+                result.append(QJsonObject{{"id", candidate}, {"title", live["session_title"]}});
+            completed(result);
+        });
+    } else if (platform == "youtube_channel") {
+        savedStreams({{"channel_id", candidate}}, [completed](QJsonObject data, QString error) {
+            completed(error.isEmpty() ? data["streams"].toArray() : QJsonArray());
+        });
+    } else {
+        savedStreams({{"channel_id", "@" + candidate}}, [completed](QJsonObject data, QString error) {
+            completed(error.isEmpty() ? data["streams"].toArray() : QJsonArray());
+        });
+    }
+}
+
 void Hub::savedStreams(QJsonObject saved, JsonCallback done) {
     QString value = str(saved["channel_id"]).trimmed();
     QString path;
@@ -3106,6 +3267,7 @@ void Hub::savedStreams(QJsonObject saved, JsonCallback done) {
                 return;
             }
             auto initial = embeddedJson(QString::fromUtf8(bytes), "ytInitialData");
+            const auto channelId = str(at(initial, {"metadata", "channelMetadataRenderer", "externalId"}));
             QJsonArray streams;
             QSet<QString> seen;
             walk(initial, [&](const QJsonObject &node) {
@@ -3126,7 +3288,7 @@ void Hub::savedStreams(QJsonObject saved, JsonCallback done) {
                         seen.insert(id);
                         QString title = textOf(item["title"]);
                         if (title.isEmpty()) title = textOf(at(item, {"metadata", "lockupMetadataViewModel", "title"}));
-                        streams.append(QJsonObject{{"id", id}, {"title", title.isEmpty() ? id : title}});
+                        streams.append(QJsonObject{{"id", id}, {"title", title.isEmpty() ? id : title}, {"channel_id", channelId}});
                     }
                 }
             });
@@ -3141,7 +3303,7 @@ void Hub::savedStreams(QJsonObject saved, JsonCallback done) {
                                  .toObject();
                     QJsonArray items;
                     if (d["isLive"].toBool()) {
-                        items.append(QJsonObject{{"id", d["videoId"]}, {"title", d["title"]}});
+                        items.append(QJsonObject{{"id", d["videoId"]}, {"title", d["title"]}, {"channel_id", d["channelId"]}});
                     }
                     done({{"streams", items}}, e);
                 },

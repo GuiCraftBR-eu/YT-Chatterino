@@ -4,6 +4,8 @@
 
 namespace yc {
 class Hub;
+QStringList similarChannelCandidates(QString name);
+QStringList chatCommandNames(const QString &platform);
 class VodReplay;
 class TwitchAutoMod;
 
@@ -174,12 +176,15 @@ class TwitchConnection : public QObject {
     QTimer retry, heartbeat;
     QByteArray buffer;
     QHash<QString, QPointer<Source>> channels;
+    QSet<QString> browserLogins;
+    QByteArray anonymousLogin;
     bool registered = false, connecting = false, closing = false, authRejected = false;
     bool intentionalDisconnect = false;
     quint64 connectionAttempt = 0;
     QByteArray connectionIdentity;
     void join(Source *source);
     void part(Source *source);
+    void setBrowserLogins(QSet<QString> logins);
     void connectServer();
     void reconnect();
     void line(const QString &line);
@@ -254,6 +259,7 @@ class Hub : public QObject {
     void profile(Source *source, Message message, JsonCallback done);
     void followSince(Source *source, QString userId, JsonCallback done);
     void savedStreams(QJsonObject saved, JsonCallback done);
+    void similarLive(const QString &platform, const QString &candidate, std::function<void(QJsonArray)> done);
     void youtubeChannelByName(QString name, JsonCallback done);
     void sound(bool live = false, bool force = false);
     void messageAlert(Source *source, const Message &message);

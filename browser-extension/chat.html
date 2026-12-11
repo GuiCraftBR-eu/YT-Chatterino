@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>YT-Chatterino · Phone</title>
+  <link rel="stylesheet" href="phone.css">
+  <script src="phone.js" defer></script>
+</head>
+<body>
+  <main id="pairing" class="pairing" hidden>
+    <h1>YT-Chatterino</h1>
+    <p data-i18n="Enter the six-digit code shown on your computer.">Enter the six-digit code shown on your computer.</p>
+    <form id="pair-form">
+      <label for="code" data-i18n="Pairing code">Pairing code</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+      <button type="submit" data-i18n="Connect">Connect</button>
+    </form>
+    <p class="muted" data-i18n="Use a trusted local network. The computer must remain on with the app open.">Use a trusted local network. The computer must remain on with the app open.</p>
+    <p id="pair-error" class="error" role="alert"></p>
+  </main>
+  <main id="chat" class="app" hidden>
+    <header><strong>YT-Chatterino <small id="phone-label" data-i18n="PHONE">PHONE</small></strong><div class="header-actions"><button id="edit-channel" type="button" data-i18n="Edit channel" hidden>Edit channel</button><button id="live-channels" type="button" hidden>Live channels</button><button id="website-chat" type="button" hidden>Website chat</button><button id="disconnect" data-i18n="Disconnect">Disconnect</button></div></header>
+    <div id="status" role="status">Connecting…</div>
+    <section id="engagements" class="engagements" aria-label="Stream activity" hidden></section>
+    <div id="chat-feedback" role="status" hidden></div>
+    <div id="messages" class="messages" aria-live="off"></div>
+    <div id="reply" class="reply" hidden><span id="reply-text"></span><button id="cancel-reply">×</button></div>
+    <div id="picker" class="picker" hidden><div><input id="emote-search" placeholder="Search emotes" aria-label="Search emotes"><button id="close-picker">×</button></div><div id="emotes" class="emotes"></div></div>
+    <dialog id="mod-dialog"><h2 id="mod-target"></h2><div class="mod-actions">
+      <button type="button" data-mod="delete" data-i18n="Delete message">Delete message</button>
+      <button type="button" data-mod="timeout" data-i18n="Timeout · 10 minutes">Timeout · 10 minutes</button>
+      <button type="button" data-mod="ban" data-i18n="Ban user">Ban user</button>
+      <button type="button" data-mod="unban" data-i18n="Unban user">Unban user</button>
+      <button type="button" id="mod-cancel" data-i18n="Cancel">Cancel</button>
+    </div></dialog>
+    <dialog id="detail-dialog" class="detail-dialog"><div class="detail-heading"><h2 id="detail-title"></h2><button id="detail-close" type="button" aria-label="Close">×</button></div>
+      <p class="detail-note" data-i18n="Only messages retained in this app are available.">Only messages retained in this app are available.</p>
+      <div id="user-actions" class="user-actions" hidden>
+        <button type="button" data-user-mod="timeout" data-duration="60">1m</button>
+        <button type="button" data-user-mod="timeout" data-duration="600">10m</button>
+        <button type="button" data-user-mod="timeout" data-duration="3600">1h</button>
+        <button type="button" data-user-mod="ban" data-i18n="Ban user">Ban user</button>
+        <button type="button" data-user-mod="unban" data-i18n="Unban user">Unban user</button>
+      </div>
+      <div id="detail-messages" class="detail-messages"></div>
+    </dialog>
+    <dialog id="preview-dialog" class="preview-dialog"><div class="detail-heading"><strong id="preview-name"></strong><button id="preview-close" type="button" aria-label="Close">×</button></div>
+      <div class="preview-image"><img id="preview-image" alt=""></div>
+      <div class="preview-actions"><button id="preview-copy" type="button" data-i18n="Copy">Copy</button><span id="preview-status" role="status"></span></div>
+    </dialog>
+    <dialog id="edit-dialog" class="edit-dialog"><form id="edit-form"><div class="detail-heading"><h2 id="edit-heading"></h2><button id="edit-close" type="button" aria-label="Close">×</button></div>
+      <label for="edit-title" data-i18n="Stream title">Stream title</label><input id="edit-title" maxlength="200" autocomplete="off">
+      <div id="edit-category-fields"><label for="category-search" data-i18n="Search category">Search category</label><input id="category-search" maxlength="80" autocomplete="off"><select id="category-results" aria-label="Category"><option value="" data-i18n="Keep current category">Keep current category</option></select></div>
+      <p id="edit-error" class="error" role="alert"></p><button id="edit-save" type="submit" data-i18n="Save">Save</button>
+    </form></dialog>
+    <dialog id="related-dialog" class="related-dialog" aria-labelledby="related-title">
+      <div class="detail-heading"><h2 id="related-title">Live channels</h2><button type="button" id="related-close" aria-label="Close">×</button></div>
+      <div id="related-rows"></div>
+      <p id="related-note" class="detail-note">Confirm that a match belongs to this creator before linking it.</p>
+      <div class="related-actions"><button id="related-search" type="button">Search again</button><button id="recent-activity" type="button">Recent activity</button></div>
+    </dialog>
+    <dialog id="activity-dialog" class="related-dialog" aria-labelledby="activity-title">
+      <div class="detail-heading"><h2 id="activity-title">Recent activity</h2><button type="button" id="activity-close" aria-label="Close">×</button></div>
+      <div id="activity-rows"></div>
+    </dialog>
+    <dialog id="confirm-dialog" class="confirm-dialog"><form method="dialog">
+      <p id="confirm-text"></p>
+      <div><button value="cancel" data-i18n="Cancel">Cancel</button><button value="confirm" data-i18n="Confirm">Confirm</button></div>
+    </form></dialog>
+    <form id="send-form" class="composer">
+      <select id="channel" aria-label="Channel"></select>
+      <input id="message" placeholder="Send a message…" maxlength="2000" autocomplete="off" aria-label="Message">
+      <button id="show-emotes" type="button" aria-label="Choose emote">☺</button>
+      <button id="send" type="submit" data-i18n="Send">Send</button>
+    </form>
+  </main>
+</body>
+</html>

@@ -1,25 +1,54 @@
 #include "application.hpp"
+#include "activity.hpp"
 #include <algorithm>
 
 namespace yc {
 namespace {
-struct ActivityRow {
-    QPointer<Source> source;
-    Message event;
-    QVector<Message> recipients;
-    QStringList recipientNames;
-    QString key;
-};
-
 QString activityGroup(const Source *source, const Message &event) {
     const QString group = str(event.activity.value("group"));
     return source && !group.isEmpty() ? source->key + ":" + group : QString();
+}
+
 }
 
 QString activityDescription(const Message &event) {
     const QString description = event.alertText.isEmpty() ? event.text : event.alertText;
     return event.name.isEmpty() ? description : event.name + " · " + description;
 }
+
+QVector<RecentActivityRow> recentActivity(const QList<QPointer<Source>> &selected) {
+    QVector<RecentActivityRow> rows;
+    QHash<QString, int> groups;
+    for (const auto &source : selected) if (source) {
+        for (const auto &event : source->activityHistory) {
+            if (str(event.activity["type"]) != "gift_bundle") continue;
+            QString key = activityGroup(source, event);
+            if (key.isEmpty()) key = source->key + ":single:" + (event.id.isEmpty() ? QString::number(event.seq) : event.id);
+            if (groups.contains(key)) continue;
+            RecentActivityRow row; row.source = source; row.event = event; row.key = key;
+            for (const auto &name : event.activity["recipients"].toArray())
+                if (!str(name).isEmpty()) row.recipientNames << str(name).left(100);
+            groups.insert(key, rows.size()); rows << row;
+        }
+    }
+    for (const auto &source : selected) if (source) {
+        for (const auto &event : source->activityHistory) {
+            const QString type = str(event.activity["type"]);
+            if (type == "gift_bundle") continue;
+            const QString group = activityGroup(source, event);
+            if (type == "gift_recipient" && !group.isEmpty() && groups.contains(group)) {
+                rows[groups[group]].recipients << event; continue;
+            }
+            RecentActivityRow row; row.source = source; row.event = event;
+            row.key = source->key + ":event:" + (event.id.isEmpty() ? QString::number(event.seq) : event.id);
+            if (type == "gift_recipient") row.recipients << event;
+            rows << row;
+        }
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const RecentActivityRow &a, const RecentActivityRow &b) {
+        return messageOrder(b.event, a.event);
+    });
+    return rows;
 }
 
 void MainWindow::showRecentActivity(Pane *pane, Source *only) {
@@ -80,37 +109,7 @@ void MainWindow::showRecentActivity(Pane *pane, Source *only) {
         }
         const int scroll = tree->verticalScrollBar()->value();
         tree->clear();
-        QVector<ActivityRow> rows;
-        QHash<QString, int> groups;
-        for (const auto &source : selected) if (source) {
-            for (const auto &event : source->activityHistory) {
-                if (str(event.activity["type"]) != "gift_bundle") continue;
-                QString key = activityGroup(source, event);
-                if (key.isEmpty()) key = source->key + ":single:" + (event.id.isEmpty() ? QString::number(event.seq) : event.id);
-                if (groups.contains(key)) continue;
-                ActivityRow row; row.source = source; row.event = event; row.key = key;
-                for (const auto &name : event.activity["recipients"].toArray())
-                    if (!str(name).isEmpty()) row.recipientNames << str(name).left(100);
-                groups.insert(key, rows.size()); rows << row;
-            }
-        }
-        for (const auto &source : selected) if (source) {
-            for (const auto &event : source->activityHistory) {
-                const QString type = str(event.activity["type"]);
-                if (type == "gift_bundle") continue;
-                const QString group = activityGroup(source, event);
-                if (type == "gift_recipient" && !group.isEmpty() && groups.contains(group)) {
-                    rows[groups[group]].recipients << event; continue;
-                }
-                ActivityRow row; row.source = source; row.event = event;
-                row.key = source->key + ":event:" + (event.id.isEmpty() ? QString::number(event.seq) : event.id);
-                if (type == "gift_recipient") row.recipients << event;
-                rows << row;
-            }
-        }
-        std::stable_sort(rows.begin(), rows.end(), [](const ActivityRow &a, const ActivityRow &b) {
-            return messageOrder(b.event, a.event);
-        });
+        const auto rows = recentActivity(selected);
         const QString category = filter->currentData().toString();
         for (const auto &row : rows) {
             if (!row.source) continue;

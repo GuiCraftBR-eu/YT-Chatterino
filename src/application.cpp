@@ -400,6 +400,7 @@ Workspace *MainWindow::current() const {
 MainWindow::~MainWindow() {
     qApp->removeTranslator(standardTranslator);
     sessionTimer.stop();
+    if (vodBridge) vodBridge->closeBrowserChats();
     hub.liveTimer.stop();
     hub.twitch.close();
     for (auto *reply : net.findChildren<QNetworkReply *>()) {
@@ -1035,61 +1036,6 @@ void MainWindow::openChats(const QStringList &links, QString mode, Pane *anchor)
         suggestSimilarLive(addedSources[0], addedPane);
 }
 
-// Bound speculative lookups: usernames can have many interchangeable characters.
-static QStringList similarNumberVariants(const QString &base) {
-    const auto alternatives = [](QChar c) -> QString {
-        switch (c.unicode()) {
-        case 'o': return "0"; case '0': return "o";
-        case 'i': case 'l': return "1"; case '1': return "il";
-        case 'z': return "2"; case '2': return "z";
-        case 'e': return "3"; case '3': return "e";
-        case 'a': return "4"; case '4': return "a";
-        case 's': return "5"; case '5': return "s";
-        case 'g': return "6"; case '6': return "g";
-        case 't': return "7"; case '7': return "t";
-        case 'b': return "8"; case '8': return "b";
-        default: return {};
-        }
-    };
-    QStringList result;
-    const auto add = [&](const QString &value) {
-        if (value != base && !result.contains(value) && result.size() < 28) result << value;
-    };
-    // Common multi-character substitutions should not be crowded out by single edits.
-    for (int mode = 0; mode < 4; ++mode) {
-        QString value = base;
-        for (auto &c : value) {
-            if (mode == 0 && c == 'o') c = '0';
-            else if (mode == 0 && c == 'i') c = '1';
-            else if (mode == 1 && (c == 'i' || c == 'l')) c = '1';
-            else if ((mode == 2 || mode == 3) && c.isDigit()) {
-                const auto choices = alternatives(c);
-                if (!choices.isEmpty()) c = mode == 3 ? choices.back() : choices.front();
-            }
-        }
-        add(value);
-    }
-    // Single edits in either direction, then a bounded set of two-edit combinations.
-    QStringList singles;
-    for (int pass = 0; pass < 2; ++pass) for (int i = 0; i < base.size(); ++i) {
-        const bool common = QStringLiteral("o0il1").contains(base[i]);
-        if (common != (pass == 0)) continue;
-        for (const auto replacement : alternatives(base[i])) {
-            auto value = base; value[i] = replacement; singles << value; add(value);
-        }
-    }
-    for (const auto &first : singles) {
-        for (int i = 0; i < base.size(); ++i) {
-            if (first[i] != base[i]) continue;
-            for (const auto replacement : alternatives(first[i])) {
-                auto value = first; value[i] = replacement; add(value);
-            }
-        }
-        if (result.size() >= 28) break;
-    }
-    return result;
-}
-
 void MainWindow::reconnectChannel(Source *source, Pane *pane, bool allowTest) {
     if (!source || source->isVod) return;
     source->reconnect();
@@ -1264,35 +1210,9 @@ void MainWindow::suggestSimilarLive(Source *source, Pane *pane, bool allowTest, 
         QTimer::singleShot(15000, waiter, [waiter, finished] { waiter->deleteLater(); if (finished) finished(); });
         return;
     }
-    QString name = source->platform == "youtube" ? str(source->header["channel"]) : source->id;
-    name = name.toLower(); name.remove(QRegularExpression("[^a-z0-9_-]"));
-    const bool validName = name.size() >= 3 && name.size() <= 21;
+    const auto candidates = similarChannelCandidates(source->platform == "youtube" ? str(source->header["channel"]) : source->id);
     const bool directYoutube = source->platform == "youtube" && !source->header["live"].toBool() && !source->room().isEmpty();
-    if (!validName && !directYoutube) { if (finished) finished(); return; }
-    QString base = name;
-    static const QStringList prefixes{"livesdo_", "livedo_", "livesde_", "livede_", "lives_", "live_",
-                                      "livesdo", "livedo", "livesde", "livede"};
-    for (const auto &prefix : prefixes) {
-        if (base.startsWith(prefix) && base.size() >= prefix.size() + 3) { base.remove(0, prefix.size()); break; }
-    }
-    for (const auto &suffix : QStringList{"_lives", "_live", "lives", "live"}) {
-        if (base.endsWith(suffix) && base.size() >= suffix.size() + 3) { base.chop(suffix.size()); break; }
-    }
-    while (base.endsWith('_') && base.size() > 3) base.chop(1);
-    QStringList candidates{name, base, base + "live", base + "lives", base + "_live", base + "_lives",
-                           "live_" + base, "lives_" + base, "livedo_" + base, "livesdo_" + base,
-                           "livede_" + base, "livesde_" + base, "live" + base, "lives" + base,
-                           "livedo" + base, "livesdo" + base};
-    candidates << name + "_" << base + "_" << base + "_live_" << "live_" + base + "_" << "livesdo_" + base + "_";
-    const auto numbered = similarNumberVariants(base);
-    for (const auto &variant : numbered) candidates << variant << variant + "_";
-    // Limit combinations with live prefixes so reconnection cannot expand exponentially.
-    for (int i = 0; i < qMin(8, int(numbered.size())); ++i) {
-        const auto &variant = numbered[i];
-        candidates << variant + "_live" << "live_" + variant << "livesdo_" + variant;
-    }
-    candidates.removeDuplicates();
-    if (!validName) candidates.clear();
+    if (candidates.isEmpty() && !directYoutube) { if (finished) finished(); return; }
     struct Search {
         int remaining = 0, next = 0, active = 0;
         bool dismissed = false;
@@ -1416,34 +1336,7 @@ void MainWindow::suggestSimilarLive(Source *source, Pane *pane, bool allowTest, 
             QTimer::singleShot(0, this, [completed, cached] { completed(cached); });
             continue;
         }
-        if (platform == "twitch") {
-            const QJsonObject body{{"query", "query($login:String!){user(login:$login){login displayName stream{id title}}}"},
-                                   {"variables", QJsonObject{{"login", candidate}}}};
-            net.json(QUrl("https://gql.twitch.tv/gql"), [completed](QJsonObject data, QString error) {
-                QJsonArray result;
-                const auto user = at(data, {"data", "user"}).toObject();
-                const auto stream = user["stream"].toObject();
-                const auto login = twitchLogin("@" + str(user["login"]));
-                if (error.isEmpty() && !stream.isEmpty() && !login.isEmpty())
-                    result.append(QJsonObject{{"id", login}, {"title", stream["title"]}});
-                completed(result);
-            }, "POST", body, {{"Client-ID", "kd1unb4b3q4t58fwlpcbzcbnm76a8fp"}, {"Origin", "https://www.twitch.tv"}});
-        } else if (platform == "kick") {
-            net.json(QUrl("https://kick.com/api/v2/channels/" + candidate), [completed, candidate](QJsonObject data, QString error) {
-                QJsonArray result; const auto live = data["livestream"].toObject();
-                if (error.isEmpty() && !live.isEmpty() && !kickLogin("kick:" + candidate).isEmpty())
-                    result.append(QJsonObject{{"id", candidate}, {"title", live["session_title"]}});
-                completed(result);
-            });
-        } else if (platform == "youtube_channel") {
-            hub.savedStreams({{"channel_id", candidate}}, [completed](QJsonObject data, QString error) {
-                completed(error.isEmpty() ? data["streams"].toArray() : QJsonArray());
-            });
-        } else {
-            hub.savedStreams({{"channel_id", "@" + candidate}}, [completed](QJsonObject data, QString error) {
-                completed(error.isEmpty() ? data["streams"].toArray() : QJsonArray());
-            });
-        }
+        hub.similarLive(platform, candidate, completed);
       }
     };
     (*pump)();
@@ -1838,6 +1731,7 @@ void MainWindow::openPopup(Pane *sourcePane, bool overlay) {
 void MainWindow::startVodBridge(quint16 port) {
     if (vodBridge) return;
     vodBridge = new VodBridge(&hub, this, port);
+    connect(vodBridge, &VodBridge::browserChatSourcesChanged, this, &MainWindow::pruneSources, Qt::QueuedConnection);
     hub.kickRoleInBrowser = [this](Source *source, const QString &username, const QString &uid,
                                    const QString &verb, JsonCallback done) {
         if (vodBridge) vodBridge->changeKickRole(source, username, uid, verb, std::move(done));
@@ -1853,7 +1747,34 @@ void MainWindow::showVod() {
               "Firefox: download the signed XPI from the GitHub release. In about:addons, use the gear menu → Install Add-on From File.\n\n"
               "After updating the app, reload the unpacked Chrome/Edge extension."), QMessageBox::Close, this);
     auto *folder = box.addButton(cfg.T("Extension folder"), QMessageBox::ActionRole);
+    auto *pair = !obsDockMode && vodBridge && vodBridge->server.isListening()
+        ? box.addButton(cfg.T("Pair browser chat…"), QMessageBox::ActionRole) : nullptr;
     box.exec();
+    if (pair && box.clickedButton() == pair) {
+        QDialog dialog(this);
+        dialog.setWindowTitle(cfg.T("Pair browser chat"));
+        auto *layout = new QVBoxLayout(&dialog);
+        layout->addWidget(label(cfg, "Generate a code, then paste it into the YT-Chatterino extension popup. A new code disconnects previously paired browsers.", true));
+        auto *code = new QLineEdit(&dialog);
+        code->setReadOnly(true);
+        code->hide();
+        layout->addWidget(code);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+        auto *generate = buttons->addButton(cfg.T("Generate and copy code"), QDialogButtonBox::ActionRole);
+        connect(generate, &QPushButton::clicked, &dialog, [this, code, generate] {
+            code->setText(vodBridge->browserChatPairingCode());
+            code->show();
+            code->setFocus();
+            code->selectAll();
+            QApplication::clipboard()->setText(code->text());
+            generate->setEnabled(false);
+        });
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        dialog.resize(460, 140);
+        dialog.exec();
+        return;
+    }
     if (box.clickedButton() == folder) {
         const QDir app(QCoreApplication::applicationDirPath());
 #ifdef Q_OS_WIN
@@ -2417,7 +2338,7 @@ void MainWindow::closeTab(int index) {
 }
 
 void MainWindow::pruneSources() {
-    QSet<QString> needed;
+    auto needed = vodBridge ? vodBridge->browserChatSources() : QSet<QString>();
     for (int i = 0; i < tabs->count(); ++i) {
         if (auto *w = qobject_cast<Workspace *>(tabs->widget(i))) {
             for (auto *p : w->panes()) {

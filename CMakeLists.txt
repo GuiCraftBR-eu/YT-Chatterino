@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(YTChatterino VERSION 2.6.1 LANGUAGES CXX)
+project(YTChatterino VERSION 2.6.2 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -11,7 +11,7 @@ add_library(chatterino_core STATIC
     src/kick.cpp src/kickauth.cpp
     src/accounts.cpp src/accounts.hpp src/chat.cpp src/chat.hpp src/automod.cpp src/automod.hpp
     src/view.cpp src/view.hpp src/application.cpp src/application.hpp src/activity.cpp src/settings.cpp
-    src/vod.cpp src/vod.hpp src/phone.cpp src/phone.hpp src/vendor/qrcodegen.cpp src/vendor/qrcodegen.hpp
+    src/vod.cpp src/vod.hpp src/browserchat.cpp src/phone.cpp src/phone.hpp src/vendor/qrcodegen.cpp src/vendor/qrcodegen.hpp
     src/updater.cpp src/updater.hpp)
 target_link_libraries(chatterino_core PUBLIC Qt6::Widgets Qt6::Network Qt6::Svg Qt6::WebSockets)
 target_include_directories(chatterino_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

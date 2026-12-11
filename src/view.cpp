@@ -2153,11 +2153,7 @@ Pane::Pane(Hub *h, QList<Source *> list, QWidget *p, bool isDetached)
         if (s) {
             const auto prefix = input->completionPrefix();
             if (prefix.startsWith('/') && input->text().left(input->cursorPosition()).trimmed() == prefix && !s->isVod) {
-                c = {"/ban", "/timeout"};
-                if (s->platform != "youtube") c << "/unban";
-                if (s->platform == "twitch" || s->platform == "youtube" || s->platform == "kick") c << "/mod" << "/unmod";
-                if (s->platform == "twitch" || s->platform == "kick") c << "/vip" << "/unvip";
-                if (s->platform == "kick") c << "/og" << "/unog";
+                c = chatCommandNames(s->platform);
             } else if (prefix.startsWith('@')) {
                 QSet<QString> seen;
                 for (auto it = s->history.crbegin(); it != s->history.crend(); ++it) {

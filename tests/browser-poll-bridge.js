@@ -8,7 +8,7 @@ class Socket {
   send(raw){this.sent.push(JSON.parse(raw));}
   close(){this.readyState=3;}
 }
-const api={runtime:{getURL:p=>'chrome-extension://test/'+p,onMessage:{addListener:f=>listener=f}},
+const api={storage:{local:{get:async()=>({})},onChanged:{addListener:()=>{}}}, runtime:{onConnect:{addListener:()=>{}},getURL:p=>'chrome-extension://test/'+p,onMessage:{addListener:f=>listener=f}},
   tabs:{onRemoved:{addListener:f=>removed=f},onUpdated:{addListener:()=>{}},
     sendMessage:(tab,message,options)=>{calls.push({tab,message,options});return new Promise((resolve,reject)=>{resolveVote=resolve;rejectVote=reject;});},
     update:()=>Promise.resolve({windowId:1})},windows:{update:()=>Promise.resolve()}};

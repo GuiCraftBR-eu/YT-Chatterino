@@ -12,7 +12,7 @@ class FakeSocket {
   close() { this.readyState=3; }
 }
 const api={
-  runtime:{getURL:path=>'chrome-extension://extension/'+path,onMessage:{addListener:fn=>onMessage=fn}},
+  storage:{local:{get:async()=>({})},onChanged:{addListener:()=>{}}}, runtime:{onConnect:{addListener:()=>{}},getURL:path=>'chrome-extension://extension/'+path,onMessage:{addListener:fn=>onMessage=fn}},
   tabs:{onRemoved:{addListener:fn=>onRemoved=fn},onUpdated:{addListener:fn=>onUpdated=fn},
     update:(tab,settings)=>{actions.push({type:'focus',tab,settings});return Promise.resolve({windowId:2});},
     sendMessage:(tab,message)=>{actions.push({type:'message',tab,message});return Promise.resolve();}},

@@ -138,6 +138,66 @@ void NativeTests::browserSyncAndLateChatAttachment() {
     app->vodBridge->processLiveState(client, {{"tab",2},{"url","https://www.twitch.tv/newlive"},{"live",true},{"name","NewLive"}});
     delayed({},"network failure");
     QCOMPARE(str(app->vodBridge->liveItems.value(client+":2")["name"]),QString("NewLive"));
+
+    // The replacement view has its own paired scope and cannot address other desktop chats.
+    const QString kickKey = "kick:latechannel";
+    app->net.transport = [](QUrl url, QByteArray, QByteArray, QMap<QByteArray,QByteArray>, BytesCallback done) {
+        if (url.host() == "kick.com" && url.path() == "/api/v2/channels/latechannel")
+            done(R"({"livestream":{"session_title":"Kick simulcast"}})", {});
+        else done({}, "Fixture offline");
+    };
+    const auto code = app->vodBridge->browserChatPairingCode();
+    const QString browserClient = "f5b27e91-a65a-4e23-85d6-d298f4c1ac12";
+    const QString session = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString url = "https://www.twitch.tv/latechannel";
+    late->header["live"] = true;
+    const QJsonArray choices{QJsonObject{{"id", "outcome-0"}, {"label", "Yes"}}};
+    app->vodBridge->processLiveState(browserClient, {{"tab", 7}, {"url", url}, {"live", true}, {"name", "Late"},
+        {"chat", QJsonObject{{"available", true}, {"pin", QJsonObject{{"name", "Viewer"}, {"text", "Pinned message"}}},
+            {"poll", QJsonObject{{"text", "Which?"}}},
+            {"hype", QJsonObject{{"text", "Golden Kappa Train"}, {"kind", "golden_kappa"}}},
+            {"prediction", QJsonObject{{"text", "Will it happen?"}, {"state", "open"}, {"choices", choices}}}}}});
+    const auto rpc = [&](const QString &operation, const QString &target, const QString &path,
+                         const QString &password = QString(), int tab = 7, const QJsonObject &body = {}) -> QJsonObject {
+        received.clear();
+        const QJsonObject message{{"type", "browser-chat"}, {"op", operation}, {"tab", tab},
+            {"session", session}, {"request", 1}, {"url", target}, {"code", password},
+            {"method", body.isEmpty() ? "GET" : "POST"}, {"path", path}, {"body", body}};
+        socket.sendTextMessage(QString::fromUtf8(QJsonDocument(message).toJson(QJsonDocument::Compact)));
+        if (received.isEmpty() && !received.wait(3000)) return {};
+        for (const auto &row : received) {
+            const auto reply = QJsonDocument::fromJson(row[0].toString().toUtf8()).object();
+            if (reply["type"] == "browser-chat-result") return reply;
+        }
+        return {};
+    };
+    QCOMPARE(rpc("open", url, {}, QString(64, 'f'))["status"].toInt(), 401);
+    QCOMPARE(rpc("open", "https://www.twitch.tv/different", {}, code)["status"].toInt(), 403);
+    QCOMPARE(rpc("open", url, {}, code)["status"].toInt(), 200);
+    QCOMPARE(rpc("request", url, "/api/state", {}, 8)["status"].toInt(), 403);
+    QCOMPARE(rpc("request", url, "/api/emotes?source=twitch%3Aguicraft_")["status"].toInt(), 400);
+    const auto state = rpc("request", url, "/api/state")["body"].toObject();
+    QCOMPARE(state["sources"].toArray().size(), 1);
+    QCOMPARE(str(state["sources"].toArray().at(0).toObject()["key"]), late->key);
+    QCOMPARE(state["panels"].toArray().size(), 4);
+    QVERIFY(app->vodBridge->browserChatSources().contains(late->key));
+    QCOMPARE(app->hub.twitch.browserLogins, QSet<QString>{"latechannel"});
+    QCOMPARE(state["matches"].toArray().size(), 1);
+    QCOMPARE(str(state["matches"].toArray().at(0).toObject()["key"]), kickKey);
+    QCOMPARE(rpc("request", url, "/api/link", {}, 7, {{"key", "kick:unrelated"}, {"add", true}})["status"].toInt(), 400);
+    QCOMPARE(rpc("request", url, "/api/link", {}, 7, {{"key", kickKey}, {"add", true}})["status"].toInt(), 200);
+    auto *kick = app->hub.sources.value(kickKey);
+    QVERIFY(kick);
+    kick->header["live"] = true;
+    QTest::qWait(210);
+    QCOMPARE(rpc("request", url, "/api/state")["body"].toObject()["sources"].toArray().size(), 2);
+    kick->header["live"] = false;
+    QTest::qWait(210);
+    QCOMPARE(rpc("request", url, "/api/state")["body"].toObject()["sources"].toArray().size(), 1);
+    app->vodBridge->removeLivePlayer(browserClient + ":7");
+    QVERIFY(app->vodBridge->browserChatSources().isEmpty());
+    QVERIFY(app->hub.twitch.browserLogins.isEmpty());
+    QCOMPARE(rpc("request", url, "/api/state")["status"].toInt(), 403);
 }
 
 void NativeTests::streamPreviewSurvivesChatScrolling() {
