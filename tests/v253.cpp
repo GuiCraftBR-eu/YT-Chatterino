@@ -141,10 +141,12 @@ void NativeTests::browserSyncAndLateChatAttachment() {
 
     // The replacement view has its own paired scope and cannot address other desktop chats.
     const QString kickKey = "kick:latechannel";
-    app->net.transport = [](QUrl url, QByteArray, QByteArray, QMap<QByteArray,QByteArray>, BytesCallback done) {
-        if (url.host() == "kick.com" && url.path() == "/api/v2/channels/latechannel")
-            done(R"({"livestream":{"session_title":"Kick simulcast"}})", {});
-        else done({}, "Fixture offline");
+    int kickLookups = 0;
+    app->net.transport = [&kickLookups](QUrl url, QByteArray, QByteArray, QMap<QByteArray,QByteArray>, BytesCallback done) {
+        if (url.host() == "kick.com" && url.path() == "/api/v2/channels/latechannel") {
+            if (++kickLookups == 1) done(R"({"livestream":{"session_title":"Kick simulcast"}})", {});
+            else done({}, "HTTP 503");
+        } else done({}, "Fixture offline");
     };
     const auto code = app->vodBridge->browserChatPairingCode();
     const QString browserClient = "f5b27e91-a65a-4e23-85d6-d298f4c1ac12";
@@ -188,7 +190,6 @@ void NativeTests::browserSyncAndLateChatAttachment() {
     QCOMPARE(rpc("request", url, "/api/link", {}, 7, {{"key", kickKey}, {"add", true}})["status"].toInt(), 200);
     auto *kick = app->hub.sources.value(kickKey);
     QVERIFY(kick);
-    kick->header["live"] = true;
     QTest::qWait(210);
     QCOMPARE(rpc("request", url, "/api/state")["body"].toObject()["sources"].toArray().size(), 2);
     kick->header["live"] = false;

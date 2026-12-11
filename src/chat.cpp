@@ -3192,7 +3192,7 @@ QStringList similarChannelCandidates(QString name) {
     return candidates;
 }
 
-void Hub::similarLive(const QString &platform, const QString &candidate, std::function<void(QJsonArray)> completed) {
+void Hub::similarLive(const QString &platform, const QString &candidate, std::function<void(QJsonArray, bool)> completed) {
     if (platform == "twitch") {
         const QJsonObject body{{"query", "query($login:String!){user(login:$login){login displayName stream{id title}}}"},
                                {"variables", QJsonObject{{"login", candidate}}}};
@@ -3203,22 +3203,22 @@ void Hub::similarLive(const QString &platform, const QString &candidate, std::fu
             const auto login = twitchLogin("@" + str(user["login"]));
             if (error.isEmpty() && !stream.isEmpty() && !login.isEmpty())
                 result.append(QJsonObject{{"id", login}, {"title", stream["title"]}});
-            completed(result);
+            completed(result, !error.isEmpty() || !data["errors"].toArray().isEmpty());
         }, "POST", body, {{"Client-ID", "kd1unb4b3q4t58fwlpcbzcbnm76a8fp"}, {"Origin", "https://www.twitch.tv"}});
     } else if (platform == "kick") {
         net->json(QUrl("https://kick.com/api/v2/channels/" + candidate), [completed, candidate](QJsonObject data, QString error) {
             QJsonArray result; const auto live = data["livestream"].toObject();
             if (error.isEmpty() && !live.isEmpty() && !kickLogin("kick:" + candidate).isEmpty())
                 result.append(QJsonObject{{"id", candidate}, {"title", live["session_title"]}});
-            completed(result);
+            completed(result, !error.isEmpty() && !error.startsWith("HTTP 404"));
         });
     } else if (platform == "youtube_channel") {
         savedStreams({{"channel_id", candidate}}, [completed](QJsonObject data, QString error) {
-            completed(error.isEmpty() ? data["streams"].toArray() : QJsonArray());
+            completed(error.isEmpty() ? data["streams"].toArray() : QJsonArray(), !error.isEmpty() && !error.startsWith("HTTP 404"));
         });
     } else {
         savedStreams({{"channel_id", "@" + candidate}}, [completed](QJsonObject data, QString error) {
-            completed(error.isEmpty() ? data["streams"].toArray() : QJsonArray());
+            completed(error.isEmpty() ? data["streams"].toArray() : QJsonArray(), !error.isEmpty() && !error.startsWith("HTTP 404"));
         });
     }
 }

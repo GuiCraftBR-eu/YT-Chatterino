@@ -65,6 +65,8 @@ class BrowserChat : public QObject {
     QPointer<Source> anchor;
     QHash<QString, QPointer<Source>> related;
     QMap<QString, QJsonObject> suggestions;
+    QHash<QString, qint64> suggestionTimes;
+    QStringList checkedLinks;
     QTimer refresh;
     qint64 nextRefresh = 0, nextSearch = 0, lastState = 0;
     bool searched = false, searching = false, engagementPending = false;
@@ -101,6 +103,13 @@ class BrowserChat : public QObject {
         if (group.size() > 1) groups.append(QJsonArray::fromStringList(group));
         bridge->hub->cfg->data[CreatorGroups] = groups;
         bridge->hub->cfg->save();
+        const auto match = suggestions.value(key);
+        if (add && QDateTime::currentMSecsSinceEpoch() - suggestionTimes.value(key) < 90000) {
+            const auto platform = str(match["platform"]), id = str(match["id"]);
+            const auto stream = streamKey(platform, id);
+            if (related.size() < 12 && !related.contains(stream))
+                related[stream] = bridge->hub->source(platform, id);
+        }
         nextRefresh = 0;
         maintain();
         return true;
@@ -114,7 +123,7 @@ class BrowserChat : public QObject {
         QList<Source *> active;
         // The watched player's live badge can arrive before Twitch's channel header.
         const bool watchedTwitchLive = anchor && anchor->platform == "twitch" && bridge->liveItems.contains(player);
-        if (anchor && !anchor->closed && (anchor->header["live"].toBool() || watchedTwitchLive)) {
+        if (anchor && !anchor->closed && (anchor->header.value("live").toBool() || watchedTwitchLive)) {
             active << anchor;
             const auto linked = members();
             auto keys = related.keys();
@@ -122,8 +131,8 @@ class BrowserChat : public QObject {
             for (const auto &key : keys) {
                 const auto source = related.value(key);
                 if (!source || source->closed || !linked.contains(creatorKey(source))) continue;
-                if (source->header["live"].toBool() ||
-                    (source->platform == "twitch" && !source->header.contains("live"))) active << source;
+                const auto live = source->header.value("live");
+                if (!live.isBool() || live.toBool()) active << source;
             }
         }
         if (active.size() == pane.sources.size() && std::equal(active.begin(), active.end(), pane.sources.begin())) return;
@@ -136,7 +145,7 @@ class BrowserChat : public QObject {
         const auto keys = related.keys();
         for (const auto &key : keys) {
             const auto source = related.value(key);
-            if (!source || source->closed || (source->header.contains("live") && !source->header["live"].toBool()) ||
+            if (!source || source->closed || source->header.value("live") == QJsonValue(false) ||
                 (!creatorKey(source).isEmpty() && !linked.contains(creatorKey(source)))) related.remove(key);
         }
         const auto creator = creatorKey(anchor);
@@ -147,8 +156,8 @@ class BrowserChat : public QObject {
             const auto identity = VodBridge::identifyLive(streamUrl(platform, platform == "youtube" ? "00000000000" : id));
             if (str(identity["platform"]) != platform) continue;
             bridge->hub->similarLive(platform == "youtube" ? "youtube_channel" : platform, id,
-                [self = QPointer<BrowserChat>(this), key, id, platform](QJsonArray matches) {
-                    if (!self || !self->members().contains(key)) return;
+                [self = QPointer<BrowserChat>(this), key, id, platform](QJsonArray matches, bool failed) {
+                    if (failed || !self || !self->members().contains(key)) return;
                     const auto before = self->related;
                     QSet<QString> current;
                     for (const auto &match : matches) {
@@ -198,6 +207,7 @@ class BrowserChat : public QObject {
         if (lookup->targets.isEmpty()) return;
         searching = true;
         suggestions.clear();
+        suggestionTimes.clear();
         auto pump = std::make_shared<std::function<void()>>();
         *pump = [self = QPointer<BrowserChat>(this), lookup, weak = std::weak_ptr(pump)] {
             const auto next = weak.lock();
@@ -205,7 +215,7 @@ class BrowserChat : public QObject {
             while (lookup->running < 3 && lookup->next < lookup->targets.size()) {
                 const auto [platform, name] = lookup->targets[lookup->next++];
                 ++lookup->running;
-                self->bridge->hub->similarLive(platform, name, [self, lookup, next, platform, name](QJsonArray matches) {
+                self->bridge->hub->similarLive(platform, name, [self, lookup, next, platform, name](QJsonArray matches, bool) {
                     if (!self) return;
                     for (const auto &match : matches) {
                         auto row = match.toObject();
@@ -218,6 +228,7 @@ class BrowserChat : public QObject {
                             row["key"] = key; row["platform"] = platform; row["name"] = name;
                             row["url"] = streamUrl(platform, id).toString();
                             self->suggestions.insert(key, row);
+                            self->suggestionTimes.insert(key, QDateTime::currentMSecsSinceEpoch());
                         }
                     }
                     --lookup->running;
@@ -233,7 +244,9 @@ class BrowserChat : public QObject {
         updateRoster();
         if (pane.sources.isEmpty() || creatorKey(anchor).isEmpty()) return;
         const auto now = QDateTime::currentMSecsSinceEpoch();
-        if (nextRefresh <= now) {
+        const auto linked = members();
+        if (nextRefresh <= now || checkedLinks != linked) {
+            checkedLinks = linked;
             nextRefresh = now + 60000;
             refreshLinks();
         }

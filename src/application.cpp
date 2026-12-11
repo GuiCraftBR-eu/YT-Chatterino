@@ -1336,7 +1336,7 @@ void MainWindow::suggestSimilarLive(Source *source, Pane *pane, bool allowTest, 
             QTimer::singleShot(0, this, [completed, cached] { completed(cached); });
             continue;
         }
-        hub.similarLive(platform, candidate, completed);
+        hub.similarLive(platform, candidate, [completed](QJsonArray streams, bool) { completed(streams); });
       }
     };
     (*pump)();

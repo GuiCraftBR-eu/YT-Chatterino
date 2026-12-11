@@ -259,7 +259,7 @@ class Hub : public QObject {
     void profile(Source *source, Message message, JsonCallback done);
     void followSince(Source *source, QString userId, JsonCallback done);
     void savedStreams(QJsonObject saved, JsonCallback done);
-    void similarLive(const QString &platform, const QString &candidate, std::function<void(QJsonArray)> done);
+    void similarLive(const QString &platform, const QString &candidate, std::function<void(QJsonArray, bool)> done);
     void youtubeChannelByName(QString name, JsonCallback done);
     void sound(bool live = false, bool force = false);
     void messageAlert(Source *source, const Message &message);
