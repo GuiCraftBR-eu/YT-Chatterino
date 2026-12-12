@@ -219,7 +219,7 @@ QJsonObject PhoneServer::renderMessage(const Message &m) const {
             auto full = source->badges.value(badge.id + '/' + badge.version);
             if (!full.urls.isEmpty()) badge = full;
         }
-        badges.append(QJsonObject{{"name", badge.label.isEmpty() ? badge.role : badge.label},
+        badges.append(QJsonObject{{"name", badge.label.isEmpty() ? badge.role : badge.label}, {"role", badge.role},
                                   {"url", safeImage(badge.urls)}});
     }
     QVector<Span> images = m.emotes;
@@ -295,7 +295,9 @@ QJsonObject PhoneServer::state(qint64 after, quint32 clientRevision) const {
     }
     const auto &all = pane->view->messages;
     const int first = qMax(0, int(all.size()) - 250);
-    quint32 revision = sourceRevision ^ (hub->cfg->data["show_deleted_messages"].toBool(false) ? 1u : 0u);
+    quint32 revision = sourceRevision ^ (hub->cfg->data["show_deleted_messages"].toBool(false) ? 1u : 0u) ^
+        (hub->cfg->data["show_explicit_7tv"].toBool(true) ? 2u : 0u) ^
+        quint32(qHash(str(hub->cfg->appearance()["time_format"]), 0));
     for (int i = first; i < all.size(); ++i)
         if (all[i].deleted) {
             revision = (revision ^ quint32(all[i].seq)) * 16777619u;
@@ -541,9 +543,15 @@ void PhoneServer::chatRequest(QByteArray method, QUrl target, const QJsonObject 
             done(400, {{"error", "Invalid channel."}}); return;
         }
         QStringList matches;
+        QSet<QString> seen;
+        QHash<QString, Span> catalog;
         const auto add = [&](const QString &value) {
-            if (value.startsWith(prefix, Qt::CaseInsensitive) && !matches.contains(value, Qt::CaseInsensitive))
+            if (!value.startsWith(prefix, Qt::CaseInsensitive)) return;
+            const auto key = value.toCaseFolded();
+            if (!seen.contains(key)) {
+                seen.insert(key);
                 matches << value;
+            }
         };
         if (prefix.startsWith('/')) {
             for (const auto &name : chatCommandNames(source->platform)) add(name);
@@ -554,14 +562,18 @@ void PhoneServer::chatRequest(QByteArray method, QUrl target, const QJsonObject 
                 if (!name.isEmpty()) add('@' + name);
             }
         } else {
-            const auto catalog = pane->view->emoteCatalog(source);
+            catalog = pane->view->emoteCatalog(source);
             const bool showExplicit = hub->cfg->data["show_explicit_7tv"].toBool(true);
             for (auto it = catalog.cbegin(); it != catalog.cend(); ++it) {
                 if (showExplicit || !it.value().explicit7tv) add(it.key());
             }
         }
         matches.sort(Qt::CaseInsensitive);
-        done(200, {{"matches", QJsonArray::fromStringList(matches.mid(0, 32))}});
+        const auto selected = matches.mid(0, 32);
+        QJsonArray suggestions;
+        for (const auto &name : selected)
+            suggestions.append(QJsonObject{{"name", name}, {"url", safeImage(catalog.value(name).urls)}});
+        done(200, {{"matches", QJsonArray::fromStringList(selected)}, {"suggestions", suggestions}});
         return;
     }
     if (method == "POST" && path == "/api/channel") {

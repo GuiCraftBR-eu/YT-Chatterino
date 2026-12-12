@@ -101,6 +101,7 @@ class NativeTests : public QObject {
     void vodBrowserOriginsAndReadOnlyModes();
     void vodAddressValidation();
     void vodTwitchPlaybackAndSeek();
+    void browserVodReplacement();
     void vodYouTubeReplayParsing();
     void vodKickReplayParsing();
     void vodPairingRejectsInvalidToken();

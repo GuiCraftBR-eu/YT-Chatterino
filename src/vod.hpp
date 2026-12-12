@@ -53,6 +53,8 @@ class VodBridge : public QObject {
     const bool supportsBrowserChat;
     QHash<QWebSocket *, QString> clients;
     QHash<QString, QString> players, owners;
+    struct ReplayPlayer { QUrl url; qint64 offset = 0; bool paused = true, available = false; };
+    QHash<QString, ReplayPlayer> replayPlayers;
     QHash<QString, QUrl> livePlayers;
     QHash<QString, QJsonObject> liveItems, liveCache;
     QHash<QString, QJsonObject> browserPanels;
@@ -60,6 +62,8 @@ class VodBridge : public QObject {
     QString browserChatPairingCode();
     void closeBrowserChats();
     void closeBrowserChat(const QString &player);
+    void closeBrowserChat(const QString &player, bool replay);
+    void syncBrowserReplay(const QString &player, const ReplayPlayer &state, bool seek);
     QSet<QString> browserChatSources() const;
     void syncBrowserChatReaders();
     void handleBrowserChat(QWebSocket *socket, const QString &client, const QJsonObject &data);
@@ -73,6 +77,7 @@ class VodBridge : public QObject {
     static bool allowedOrigin(const QString &origin);
     void acceptConnection();
     void processState(const QString &client, const QJsonObject &data);
+    void announceReplay(const QString &player);
     void processLiveState(const QString &client, const QJsonObject &data);
     void requestSync();
     void updateBrowserPanels(const QString &player, const QString &platform, const QString &login, const QJsonValue &chat);

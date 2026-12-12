@@ -188,6 +188,8 @@ void NativeTests::browserSyncAndLateChatAttachment() {
     QCOMPARE(str(state["matches"].toArray().at(0).toObject()["key"]), kickKey);
     QCOMPARE(rpc("request", url, "/api/link", {}, 7, {{"key", "kick:unrelated"}, {"add", true}})["status"].toInt(), 400);
     QCOMPARE(rpc("request", url, "/api/link", {}, 7, {{"key", kickKey}, {"add", true}})["status"].toInt(), 200);
+    QCOMPARE(rpc("request", url, "/api/discover", {}, 7, {{"refresh", true}})["status"].toInt(), 200);
+    QCOMPARE(rpc("request", url, "/api/discover", {}, 7, {{"refresh", true}})["status"].toInt(), 200);
     auto *kick = app->hub.sources.value(kickKey);
     QVERIFY(kick);
     QTest::qWait(210);

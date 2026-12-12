@@ -412,7 +412,7 @@ static QImage channelHeaderIcon(Source *source, Images *images, int size) {
     return image;
 }
 
-static QImage roleBadge(const QString &role, int size) {
+QImage roleBadge(const QString &role, int size) {
     QImage image(size * 2, size * 2, QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::transparent);
     QPainter p(&image);
@@ -2771,6 +2771,46 @@ void Pane::refreshDecorations() {
     decorations->setVisible(count > 0 && !detached);
 }
 
+QString paneStreamTitle(const Source *source, const Config &cfg) {
+    if (!source) return {};
+    const auto appearance = cfg.appearance();
+    if (source->isVod) {
+        QStringList parts{cfg.T("VOD")};
+        const auto title = str(source->header.value("title"));
+        if (!title.isEmpty() && title != "VOD") parts << title;
+        if (!source->header.value("vod_connected").toBool()) parts << cfg.T("Waiting for browser");
+        return parts.join(" - ");
+    }
+    QString count;
+    if (source->header.contains("live") && !source->header.value("live").toBool()) {
+        count = cfg.T("Offline");
+    } else if (source->header.contains("viewers") && source->header.value("viewers").toDouble() >= 0) {
+        count = cfg.number(qint64(source->header.value("viewers").toDouble()));
+    } else {
+        count = "—";
+    }
+    QString title = str(source->header.value("title"));
+    if (title.isEmpty()) {
+        title = source->name();
+    }
+    QStringList parts;
+    if (appearance["header_viewers"].toBool(true)) parts << count;
+    if (appearance["header_duration"].toBool(true) && source->header.value("live").toBool()) {
+        const auto start = QDateTime::fromString(str(source->header.value("started_at")), Qt::ISODate);
+        const qint64 seconds = start.isValid() ? start.secsTo(QDateTime::currentDateTimeUtc()) : -1;
+        if (seconds >= 0) {
+            const qint64 hours = seconds / 3600;
+            parts << QString("%1:%2:%3").arg(hours, 2, 10, QChar('0'))
+                         .arg((seconds / 60) % 60, 2, 10, QChar('0'))
+                         .arg(seconds % 60, 2, 10, QChar('0'));
+        }
+    }
+    if (appearance["header_category"].toBool(true) && source->platform != "youtube" &&
+        !str(source->header.value("category")).isEmpty()) parts << str(source->header.value("category"));
+    if (appearance["header_title"].toBool(true)) parts << title;
+    return parts.join(" - ");
+}
+
 void Pane::refresh() {
     const bool hasFilter = !filter["hidden_users"].toArray().isEmpty() ||
         !filter["include_terms"].toArray().isEmpty() || !filter["exclude_terms"].toArray().isEmpty() ||
@@ -2790,49 +2830,10 @@ void Pane::refresh() {
             {{"name", reply.login.isEmpty() ? reply.name : reply.login}, {"body", reply.text.left(120)}}));
     }
     QStringList titles, fullTitles;
-    const auto appearance = hub->cfg->appearance();
-    for (auto source : sources) {
-        if (source) {
-            if (source->isVod) {
-                QStringList parts{hub->cfg->T("VOD")};
-                const auto title = str(source->header["title"]);
-                if (!title.isEmpty() && title != "VOD") parts << title;
-                if (!source->header["vod_connected"].toBool()) parts << hub->cfg->T("Waiting for browser");
-                titles << parts.join(" - ");
-                fullTitles << source->name() + " — " + parts.join(" - ");
-                continue;
-            }
-            QString count;
-            if (source->header.contains("live") && !source->header["live"].toBool()) {
-                count = hub->cfg->T("Offline");
-            } else if (source->header.contains("viewers") && source->header["viewers"].toDouble() >= 0) {
-                count = hub->cfg->number(qint64(source->header["viewers"].toDouble()));
-            } else {
-                count = "—";
-            }
-            QString title = str(source->header["title"]);
-            if (title.isEmpty()) {
-                title = source->name();
-            }
-            QStringList parts;
-            if (appearance["header_viewers"].toBool(true)) parts << count;
-            if (appearance["header_duration"].toBool(true) && source->header["live"].toBool()) {
-                const auto start = QDateTime::fromString(str(source->header["started_at"]), Qt::ISODate);
-                const qint64 seconds = start.isValid() ? start.secsTo(QDateTime::currentDateTimeUtc()) : -1;
-                if (seconds >= 0) {
-                    const qint64 hours = seconds / 3600;
-                    parts << QString("%1:%2:%3").arg(hours, 2, 10, QChar('0'))
-                                 .arg((seconds / 60) % 60, 2, 10, QChar('0'))
-                                 .arg(seconds % 60, 2, 10, QChar('0'));
-                }
-            }
-            if (appearance["header_category"].toBool(true) && source->platform != "youtube" &&
-                !str(source->header["category"]).isEmpty()) parts << str(source->header["category"]);
-            if (appearance["header_title"].toBool(true)) parts << title;
-            const QString text = parts.join(" - ");
-            titles << text;
-            fullTitles << source->name() + (text.isEmpty() ? QString() : " — " + text);
-        }
+    for (auto source : sources) if (source) {
+        const auto title = paneStreamTitle(source, *hub->cfg);
+        titles << title;
+        fullTitles << source->name() + (title.isEmpty() ? QString() : " — " + title);
     }
     const bool isMixed = sources.size() > 1;
     headerText->setVisible(!isMixed);

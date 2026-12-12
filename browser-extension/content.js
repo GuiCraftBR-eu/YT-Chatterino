@@ -460,8 +460,12 @@ function findVideo() {
   });
   return candidates[0] || null;
 }
+function youtubeHasReplayChat() {
+  return !!document.querySelector('ytd-live-chat-frame[is-replay], ytm-live-chat-frame[is-replay], iframe[src*="/live_chat_replay"]');
+}
 function youtubeLiveHint() {
   if (!["www.youtube.com", "youtube.com", "m.youtube.com"].includes(location.hostname.toLowerCase())) return {};
+  if (youtubeHasReplayChat()) return {live:false};
   const flag = document.querySelector('meta[itemprop="isLiveBroadcast"]')?.content?.toLowerCase() === "true" ||
     !!document.querySelector('ytd-watch-flexy[is-live]');
   const owner = document.querySelector('ytd-watch-metadata #owner #channel-name a, ytd-video-owner-renderer #channel-name a, #owner ytd-channel-name a');
@@ -491,6 +495,7 @@ function report(force = false) {
   }
   if (!isVod) return;
   const video = findVideo(); if (!video) return;
+  if (location.hostname.endsWith("youtube.com") && video.closest(".ad-showing, .ad-interrupting")) return;
   if (lastVideo !== video) {
     if (lastVideo) lastVideo.removeEventListener("seeked", onSeek);
     lastVideo = video; video.addEventListener("seeked", onSeek); seek = true;

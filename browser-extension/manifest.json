@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "YT-Chatterino",
-  "version": "2.6.2",
-  "description": "Synchronize streams or replace live chat with the paired YT-Chatterino app.",
+  "version": "2.6.3",
+  "description": "Synchronize streams or replace live chat and VOD replay with the paired YT-Chatterino app.",
   "permissions": ["storage"],
   "host_permissions": [
     "http://127.0.0.1/*"

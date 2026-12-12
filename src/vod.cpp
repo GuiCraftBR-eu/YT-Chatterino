@@ -435,16 +435,18 @@ void Hub::loadVodBadges(Source *source) {
     }, "POST", body, twitchReplayHeaders());
 }
 
-Source *Hub::vodSource(const QUrl &url) {
+Source *Hub::vodSource(const QUrl &url, const QString &browserScope) {
     QString platform, video, channel;
     if (!VodReplay::identify(url, &platform, &video, &channel)) return nullptr;
-    const QString key = VodReplay::sourceKey(url);
+    QString key = VodReplay::sourceKey(url);
+    if (!browserScope.isEmpty()) key += ":browser:" + browserScope;
     if (sources.contains(key)) return sources.value(key);
     auto *source = new Source(this, platform, video, true);
+    source->key = key;
     source->vodUrl = platform == "youtube" ? Network::query("https://www.youtube.com/watch", {{"v", video}})
                       : platform == "twitch" ? QUrl("https://www.twitch.tv/videos/" + video)
                       : QUrl("https://kick.com/" + channel + "/videos/" + video);
-    knownVodUrls.insert(key, source->vodUrl);
+    if (browserScope.isEmpty()) knownVodUrls.insert(key, source->vodUrl);
     source->header = {{"channel", channel.isEmpty() ? video : channel}, {"title", "VOD"},
                       {"vod_connected", false}};
     source->vodReplay = new VodReplay(this, source);
@@ -532,6 +534,8 @@ void VodBridge::hook(Source *source) {
     const QString key = source->key; hooked.insert(key);
     connect(source, &QObject::destroyed, this, [this, key] { hooked.remove(key); });
     connect(source->vodReplay, &VodReplay::available, source, [this, source] {
+        for (auto it = players.cbegin(); it != players.cend(); ++it)
+            if (it.value() == source->key) announceReplay(it.key());
         if (!source->closed && !suppressed.contains(source->key)) {
             if (!source->header["vod_shown"].toBool()) source->vodReplay->disconnectPlayback();
             emit discovered(source);
@@ -546,6 +550,8 @@ void VodBridge::suppress(const QString &key) { suppressed.insert(key); }
 void VodBridge::allow(const QString &key) { suppressed.remove(key); }
 
 void VodBridge::removePlayer(const QString &player, bool navigation) {
+    closeBrowserChat(player, true);
+    replayPlayers.remove(player);
     const auto key = players.take(player);
     if (key.isEmpty()) return;
     if (owners.value(key) == player) {
@@ -589,7 +595,7 @@ QJsonObject VodBridge::identifyLive(const QUrl &url) {
 }
 
 void VodBridge::removeLivePlayer(const QString &player) {
-    closeBrowserChat(player);
+    closeBrowserChat(player, false);
     const auto pending = pollRequests.keys();
     for (const auto &request : pending)
         if (pollRequests.value(request).player == player) finishPollRequest(request, "uncertain");
@@ -883,6 +889,19 @@ void VodBridge::processLiveState(const QString &client, const QJsonObject &data)
     }
 }
 
+void VodBridge::announceReplay(const QString &player) {
+    if (!supportsBrowserChat) return;
+    auto replay = replayPlayers.find(player);
+    if (replay == replayPlayers.end() || replay->available) return;
+    auto *socket = clients.key(player.section(':', 0, 0), nullptr);
+    bool valid = false;
+    const int tab = player.section(':', 1).toInt(&valid);
+    if (!valid || !socket || socket->state() != QAbstractSocket::ConnectedState) return;
+    replay->available = true;
+    const QJsonObject event{{"type", "replay-available"}, {"tab", tab}, {"url", replay->url.toString()}};
+    socket->sendTextMessage(QString::fromUtf8(QJsonDocument(event).toJson(QJsonDocument::Compact)));
+}
+
 void VodBridge::processState(const QString &client, const QJsonObject &data) {
     if (!data["tab"].isDouble() || !data["seconds"].isDouble() || !data["paused"].isBool()) return;
     const double tabValue = data["tab"].toDouble(-1), seconds = data["seconds"].toDouble(-1);
@@ -892,8 +911,14 @@ void VodBridge::processState(const QString &client, const QJsonObject &data) {
     const QUrl url(str(data["url"])); const QString key = VodReplay::sourceKey(url);
     if (key.isEmpty()) { removePlayer(player, true); return; }
     if (!players.contains(player) && players.size() >= 32) return;
-    if (players.contains(player) && players.value(player) != key) removePlayer(player, true);
+    if (players.contains(player) && (players.value(player) != key || replayPlayers.value(player).url != url))
+        removePlayer(player, true);
     players[player] = key;
+    const ReplayPlayer playback{url, qint64(seconds * 1000), data["paused"].toBool(), replayPlayers.value(player).available};
+    replayPlayers.insert(player, playback);
+    syncBrowserReplay(player, playback, data["seek"].toBool());
+    const auto *known = hub->sources.value(key);
+    if (known && known->vodReplay && known->vodReplay->announced) announceReplay(player);
     if (suppressed.contains(key)) return;
     if (owners.contains(key) && owners.value(key) != player) return;
     auto *source = hub->vodSource(url);
@@ -925,7 +950,7 @@ void VodBridge::acceptConnection() {
                 if (str(data["type"]) != "hello" || QUuid(id).isNull() || clients.values().contains(id)) { socket->close(); return; }
                 clients.insert(socket, id);
                 socket->sendTextMessage(supportsBrowserChat
-                    ? QStringLiteral("{\"type\":\"ready\",\"browserChat\":true}")
+                    ? QStringLiteral("{\"type\":\"ready\",\"browserChat\":true,\"browserReplay\":true}")
                     : QStringLiteral("{\"type\":\"ready\"}"));
                 return;
             }

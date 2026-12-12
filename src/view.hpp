@@ -160,6 +160,9 @@ class Composer : public QLineEdit {
     void hideEvent(QHideEvent *) override;
 };
 
+QString paneStreamTitle(const Source *source, const Config &cfg);
+QImage roleBadge(const QString &role, int size);
+
 class Pane : public QWidget {
     Q_OBJECT
   public:

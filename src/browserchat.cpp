@@ -42,15 +42,51 @@ void sendReply(QPointer<QWebSocket> socket, int tab, const QString &session, int
                                {"request", request}, {"status", status}, {"body", body}};
     socket->sendTextMessage(QString::fromUtf8(QJsonDocument(response).toJson(QJsonDocument::Compact)));
 }
+
+QJsonObject browserAlertIcons() {
+    static const auto images = [] {
+        QJsonObject icons;
+        for (const auto &kind : QStringList{"prime", "subscription", "reward", "money", "gift", "bits", "other"}) {
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::WriteOnly);
+            if (alertIcon(kind).save(&buffer, "PNG"))
+                icons[kind] = "data:image/png;base64," + QString::fromLatin1(bytes.toBase64());
+        }
+        return icons;
+    }();
+    return images;
+}
+
+QJsonObject browserRoleIcons() {
+    static const auto images = [] {
+        QJsonObject icons;
+        for (const auto &role : QStringList{"owner", "moderator", "subscriber", "vip", "verified", "og", "kick-verified", "kick-staff"}) {
+            QByteArray bytes;
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::WriteOnly);
+            if (roleBadge(role, 32).save(&buffer, "PNG"))
+                icons[role] = "data:image/png;base64," + QString::fromLatin1(bytes.toBase64());
+        }
+        return icons;
+    }();
+    return images;
+}
 }
 
 class BrowserChat : public QObject {
   public:
-    BrowserChat(VodBridge *bridge, QString player, QString session, QString hash, const QJsonObject &identity)
+    BrowserChat(VodBridge *bridge, QString player, QString session, QString hash, const QJsonObject &identity,
+                const QUrl &replayUrl = {})
         : QObject(bridge), bridge(bridge), player(std::move(player)), session(std::move(session)), hash(std::move(hash)),
-          pane(bridge->hub, {}), chat(bridge->hub), identity(identity) {
+          pane(bridge->hub, {}), chat(bridge->hub), identity(identity), replayUrl(replayUrl), replay(!replayUrl.isEmpty()) {
         chat.pane = &pane;
         chat.sessions["browser"] = {std::numeric_limits<qint64>::max()};
+        if (replay) {
+            anchor = bridge->hub->vodSource(replayUrl, this->session);
+            if (anchor) pane.setSources({anchor});
+            return;
+        }
         updateRoster();
         refresh.setInterval(15000);
         connect(&refresh, &QTimer::timeout, this, [this] { maintain(); });
@@ -62,13 +98,16 @@ class BrowserChat : public QObject {
     Pane pane;
     PhoneServer chat;
     QJsonObject identity;
+    const QUrl replayUrl;
+    const bool replay;
     QPointer<Source> anchor;
     QHash<QString, QPointer<Source>> related;
     QMap<QString, QJsonObject> suggestions;
     QHash<QString, qint64> suggestionTimes;
     QStringList checkedLinks;
     QTimer refresh;
-    qint64 nextRefresh = 0, nextSearch = 0, lastState = 0;
+    qint64 nextRefresh = 0, lastState = 0;
+    quint64 searchGeneration = 0;
     bool searched = false, searching = false, engagementPending = false;
 
     QStringList members() const {
@@ -184,7 +223,7 @@ class BrowserChat : public QObject {
         emit bridge->browserChatSourcesChanged();
     }
 
-    void discover() {
+    void discover(bool manual = false) {
         if (searching || !anchor || creatorKey(anchor).isEmpty()) return;
         const auto name = anchor->platform == "youtube" ? str(anchor->header["channel"]) : anchor->id;
         const auto names = similarChannelCandidates(name);
@@ -199,24 +238,34 @@ class BrowserChat : public QObject {
             if (candidate.size() > 30) continue;
             for (const auto &platform : QStringList{"twitch", "youtube", "kick"})
                 if (platform != anchor->platform &&
-                    std::none_of(linked.begin(), linked.end(), [&](const QString &key) { return key.startsWith(platform + ':'); }))
+                    (manual || std::none_of(linked.begin(), linked.end(), [&](const QString &key) { return key.startsWith(platform + ':'); })))
                     lookup->targets.append({platform, candidate});
         }
-        nextSearch = QDateTime::currentMSecsSinceEpoch() + 120000;
         searched = true;
         if (lookup->targets.isEmpty()) return;
         searching = true;
-        suggestions.clear();
-        suggestionTimes.clear();
+        for (auto it = suggestionTimes.begin(); it != suggestionTimes.end();) {
+            if (QDateTime::currentMSecsSinceEpoch() - it.value() < 90000) { ++it; continue; }
+            suggestions.remove(it.key());
+            it = suggestionTimes.erase(it);
+        }
+        const auto generation = ++searchGeneration;
+        QTimer::singleShot(35000, this, [this, generation] {
+            if (searchGeneration == generation && searching) {
+                ++searchGeneration;
+                searching = false;
+            }
+        });
         auto pump = std::make_shared<std::function<void()>>();
-        *pump = [self = QPointer<BrowserChat>(this), lookup, weak = std::weak_ptr(pump)] {
+        *pump = [self = QPointer<BrowserChat>(this), lookup, generation, weak = std::weak_ptr(pump)] {
             const auto next = weak.lock();
-            if (!self || !next) return;
+            if (!self || !next || self->searchGeneration != generation) return;
             while (lookup->running < 3 && lookup->next < lookup->targets.size()) {
                 const auto [platform, name] = lookup->targets[lookup->next++];
                 ++lookup->running;
-                self->bridge->hub->similarLive(platform, name, [self, lookup, next, platform, name](QJsonArray matches, bool) {
-                    if (!self) return;
+                self->bridge->hub->similarLive(platform, name, [self, lookup, next, generation, platform, name](QJsonArray matches, bool failed) {
+                    if (!self || self->searchGeneration != generation) return;
+                    QSet<QString> found;
                     for (const auto &match : matches) {
                         auto row = match.toObject();
                         const auto id = str(row["id"]);
@@ -224,11 +273,20 @@ class BrowserChat : public QObject {
                         if (stable.isEmpty() || id.isEmpty() || str(VodBridge::identifyLive(streamUrl(platform, id))["id"]) != id ||
                             (platform == "youtube" && !youtubeChannel(stable))) continue;
                         const auto key = platform + ':' + stable;
-                        if (self->suggestions.size() < 24 && !self->suggestions.contains(key)) {
+                        found.insert(key);
+                        if (self->suggestions.size() < 24 || self->suggestions.contains(key)) {
                             row["key"] = key; row["platform"] = platform; row["name"] = name;
                             row["url"] = streamUrl(platform, id).toString();
                             self->suggestions.insert(key, row);
                             self->suggestionTimes.insert(key, QDateTime::currentMSecsSinceEpoch());
+                        }
+                    }
+                    if (!failed) {
+                        for (auto it = self->suggestions.begin(); it != self->suggestions.end();) {
+                            if (it.value()["platform"] == platform && it.value()["name"] == name && !found.contains(it.key())) {
+                                self->suggestionTimes.remove(it.key());
+                                it = self->suggestions.erase(it);
+                            } else ++it;
                         }
                     }
                     --lookup->running;
@@ -241,6 +299,7 @@ class BrowserChat : public QObject {
     }
 
     void maintain() {
+        if (replay) return;
         updateRoster();
         if (pane.sources.isEmpty() || creatorKey(anchor).isEmpty()) return;
         const auto now = QDateTime::currentMSecsSinceEpoch();
@@ -262,15 +321,26 @@ class BrowserChat : public QObject {
             auto row = sources[index].toObject();
             auto *source = chat.allowedSource(str(row["key"]));
             if (!source) continue;
-            row["url"] = streamUrl(source->platform, source->id).toString();
-            row["creator"] = creatorKey(source);
+            row["url"] = (replay ? source->vodUrl : streamUrl(source->platform, source->id)).toString();
+            row["creator"] = replay ? QString() : creatorKey(source);
+            row["headerText"] = paneStreamTitle(source, *bridge->hub->cfg);
+            if (replay) row["modes"] = source->header["vod_status"];
             if (source->platform == "twitch" && str(bridge->hub->accounts->twitch["access_token"]).isEmpty())
                 row["readOnly"] = true;
             sources[index] = row;
         }
         data["sources"] = sources;
-        data["anchor"] = creatorKey(anchor);
-        data["live"] = !sources.isEmpty();
+        data["anchor"] = replay ? QString() : creatorKey(anchor);
+        data["live"] = !replay && !sources.isEmpty();
+        data["replay"] = replay;
+        data["ready"] = replay ? bool(anchor && anchor->vodReplay && anchor->vodReplay->announced) : !sources.isEmpty();
+        const auto appearance = bridge->hub->cfg->appearance();
+        QJsonObject display;
+        for (const auto &key : QStringList{"message_font_size", "username_font_size", "timestamp_font_size",
+                                          "emote_size", "badge_size", "show_timestamps", "alternate_rows", "compact_spacing"})
+            if (appearance.contains(key)) display[key] = appearance.value(key);
+        data["appearance"] = display;
+        if (replay) return data;
         data["searching"] = searching;
         data["linked"] = QJsonArray::fromStringList(members());
         QJsonArray matches, panels;
@@ -316,15 +386,19 @@ class BrowserChat : public QObject {
 
     void route(QByteArray method, const QUrl &url, const QJsonObject &body, PhoneServer::ChatReply done) {
         const auto path = url.path();
-        updateRoster();
+        if (!replay) updateRoster();
         if (method == "GET" && path == "/api/config") {
-            done(200, {{"language", bridge->hub->cfg->language()}}); return;
+            done(200, {{"language", bridge->hub->cfg->language()}, {"alertIcons", browserAlertIcons()},
+                       {"roleIcons", browserRoleIcons()}}); return;
         }
         if (method == "GET" && path == "/api/state") {
             const auto now = QDateTime::currentMSecsSinceEpoch();
             if (now - lastState < 200) { done(429, {{"error", "Please wait."}}); return; }
             lastState = now;
             done(200, state(url)); return;
+        }
+        if (replay && method == "POST") {
+            done(403, {{"error", "VOD replay is read-only."}}); return;
         }
         if (method == "GET" && path == "/api/activity") {
             QJsonArray activity;
@@ -351,11 +425,15 @@ class BrowserChat : public QObject {
             done(200, {{"ok", true}}); return;
         }
         if (method == "POST" && path == "/api/discover") {
-            if (pane.sources.isEmpty() || QDateTime::currentMSecsSinceEpoch() < nextSearch) {
-                done(429, {{"error", "Please wait before searching again."}}); return;
+            if (pane.sources.isEmpty() || creatorKey(anchor).isEmpty()) {
+                done(409, {{"error", "Waiting for channel details."}}); return;
             }
-            discover();
-            done(200, {{"ok", true}}); return;
+            if (!searching) {
+                nextRefresh = QDateTime::currentMSecsSinceEpoch() + 60000;
+                refreshLinks();
+                discover(true);
+            }
+            done(200, {{"ok", true}, {"searching", searching}}); return;
         }
         if (method == "POST" && (path == "/api/vote" || path == "/api/predict" || path == "/api/open-prediction")) {
             auto *source = chat.allowedSource(str(body["source"]));
@@ -401,16 +479,34 @@ void VodBridge::syncBrowserChatReaders() {
     QSet<QString> logins;
     for (auto *view : browserChats) {
         for (auto source : view->pane.sources)
-            if (source && source->platform == "twitch") logins.insert(source->id);
+            if (source && !source->isVod && source->platform == "twitch") logins.insert(source->id);
     }
     hub->twitch.setBrowserLogins(std::move(logins));
 }
 
 void VodBridge::closeBrowserChat(const QString &player) {
     if (auto *view = browserChats.take(player)) {
+        const auto replay = view->replay ? view->anchor : QPointer<Source>();
         delete view;
+        if (replay && !replay->closed) hub->remove(replay);
         emit browserChatSourcesChanged();
     }
+}
+
+void VodBridge::closeBrowserChat(const QString &player, bool replay) {
+    const auto *view = browserChats.value(player);
+    if (view && view->replay == replay) closeBrowserChat(player);
+}
+
+void VodBridge::syncBrowserReplay(const QString &player, const ReplayPlayer &state, bool seek) {
+    const auto *view = browserChats.value(player);
+    if (!view || !view->replay || !view->anchor || view->replayUrl != state.url) return;
+    auto *source = view->anchor.data();
+    if (!source->header.value("vod_connected").toBool()) {
+        source->header["vod_connected"] = true;
+        emit source->headerChanged();
+    }
+    source->vodReplay->playback(state.url, state.offset, state.paused, seek);
 }
 
 void VodBridge::closeBrowserChats() {
@@ -431,9 +527,13 @@ void VodBridge::handleBrowserChat(QWebSocket *socket, const QString &client, con
         if (view && view->session == session) closeBrowserChat(player);
         return;
     }
-    const auto url = livePlayers.value(player);
-    const auto identity = identifyLive(url);
-    if (identity.isEmpty() || url != QUrl(str(data["url"]))) { done(403, {{"error", "The stream changed."}}); return; }
+    const bool replay = data["replay"].toBool();
+    const auto playback = replayPlayers.value(player);
+    const auto url = replay ? playback.url : livePlayers.value(player);
+    const auto identity = replay ? QJsonObject() : identifyLive(url);
+    if ((replay ? VodReplay::sourceKey(url).isEmpty() : identity.isEmpty()) || url != QUrl(str(data["url"]))) {
+        done(403, {{"error", "The stream changed."}}); return;
+    }
     const auto hash = str(hub->cfg->data[PairingHash]);
     if (operation == "open") {
         const auto code = str(data["code"]);
@@ -443,11 +543,12 @@ void VodBridge::handleBrowserChat(QWebSocket *socket, const QString &client, con
         }
         if (view) closeBrowserChat(player);
         if (browserChats.size() >= MaxBrowserChats) { done(429, {{"error", "Too many browser chats are open."}}); return; }
-        browserChats.insert(player, new BrowserChat(this, player, session, hash, identity));
+        browserChats.insert(player, new BrowserChat(this, player, session, hash, identity, replay ? url : QUrl()));
+        if (replay) syncBrowserReplay(player, playback, true);
         syncBrowserChatReaders();
         done(200, {{"ok", true}}); return;
     }
-    if (!view || view->session != session || hash != view->hash) {
+    if (!view || view->replay != replay || view->session != session || hash != view->hash) {
         done(401, {{"error", "Pair again on your PC."}}); return;
     }
     const auto method = str(data["method"]);

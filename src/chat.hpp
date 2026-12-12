@@ -235,7 +235,7 @@ class Hub : public QObject {
     int youtubeRateDelay = 120000;
     int youtubeCooldownRemaining() const;
     Source *source(QString platform, QString id);
-    Source *vodSource(const QUrl &url);
+    Source *vodSource(const QUrl &url, const QString &browserScope = {});
     void loadVodBadges(Source *source);
     void applyVodBadges(Source *source);
     void remove(Source *source);

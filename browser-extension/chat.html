@@ -21,11 +21,25 @@
     <p id="pair-error" class="error" role="alert"></p>
   </main>
   <main id="chat" class="app" hidden>
-    <header><strong>YT-Chatterino <small id="phone-label" data-i18n="PHONE">PHONE</small></strong><div class="header-actions"><button id="edit-channel" type="button" data-i18n="Edit channel" hidden>Edit channel</button><button id="live-channels" type="button" hidden>Live channels</button><button id="website-chat" type="button" hidden>Website chat</button><button id="disconnect" data-i18n="Disconnect">Disconnect</button></div></header>
+    <header>
+      <strong id="phone-brand">YT-Chatterino <small data-i18n="PHONE">PHONE</small></strong>
+      <div id="stream-titles" hidden></div>
+      <div class="header-actions"><button id="edit-channel" type="button" data-i18n="Edit channel" hidden>Edit channel</button><button id="disconnect" data-i18n="Disconnect">Disconnect</button></div>
+      <div id="chat-actions" hidden>
+        <button id="chat-menu-button" type="button" aria-label="Chat actions" aria-controls="chat-menu" aria-expanded="false">▾</button>
+        <div id="chat-menu" class="desktop-menu" hidden>
+          <button id="live-channels" type="button" data-i18n="Live channels">Live channels</button>
+          <button id="website-chat" type="button" data-i18n="Website chat">Website chat</button>
+        </div>
+      </div>
+    </header>
     <div id="status" role="status">Connecting…</div>
     <section id="engagements" class="engagements" aria-label="Stream activity" hidden></section>
     <div id="chat-feedback" role="status" hidden></div>
-    <div id="messages" class="messages" aria-live="off"></div>
+    <div class="log-shell">
+      <div id="messages" class="messages" aria-live="off"></div>
+      <button type="button" id="latest" data-i18n="↓ Latest" hidden>↓ Latest</button>
+    </div>
     <div id="reply" class="reply" hidden><span id="reply-text"></span><button id="cancel-reply">×</button></div>
     <div id="picker" class="picker" hidden><div><input id="emote-search" placeholder="Search emotes" aria-label="Search emotes"><button id="close-picker">×</button></div><div id="emotes" class="emotes"></div></div>
     <dialog id="mod-dialog"><h2 id="mod-target"></h2><div class="mod-actions">
@@ -58,7 +72,7 @@
     <dialog id="related-dialog" class="related-dialog" aria-labelledby="related-title">
       <div class="detail-heading"><h2 id="related-title">Live channels</h2><button type="button" id="related-close" aria-label="Close">×</button></div>
       <div id="related-rows"></div>
-      <p id="related-note" class="detail-note">Confirm that a match belongs to this creator before linking it.</p>
+      <p id="related-note" class="detail-note" role="status">Confirm that a match belongs to this creator before linking it.</p>
       <div class="related-actions"><button id="related-search" type="button">Search again</button><button id="recent-activity" type="button">Recent activity</button></div>
     </dialog>
     <dialog id="activity-dialog" class="related-dialog" aria-labelledby="activity-title">
@@ -71,10 +85,15 @@
     </form></dialog>
     <form id="send-form" class="composer">
       <select id="channel" aria-label="Channel"></select>
-      <input id="message" placeholder="Send a message…" maxlength="2000" autocomplete="off" aria-label="Message">
+      <div class="composer-field">
+        <div id="completion-suggestions" role="listbox" aria-label="Suggestions" hidden></div>
+        <input id="message" placeholder="Send a message…" maxlength="2000" autocomplete="off" aria-label="Message">
+      </div>
+      <span id="character-count" hidden></span>
       <button id="show-emotes" type="button" aria-label="Choose emote">☺</button>
       <button id="send" type="submit" data-i18n="Send">Send</button>
     </form>
+    <div id="message-menu" class="desktop-menu" hidden></div>
   </main>
 </body>
 </html>
